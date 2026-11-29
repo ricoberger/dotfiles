@@ -2,9 +2,7 @@
   "mcpServers": {
     "safari-mcp": {
       "command": "/usr/bin/safaridriver",
-      "args": [
-        "--mcp"
-      ]
+      "args": ["--mcp"]
     },
     "slack": {
       "url": "https://mcp.slack.com/mcp",

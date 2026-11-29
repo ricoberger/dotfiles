@@ -18,9 +18,18 @@ local jq = {
   formatStdin = true,
 }
 
+local prettier_cmd =
+  "prettier --stdin --stdin-filepath '${INPUT}' ${--range-start:charStart} ${--range-end:charEnd} ${--tab-width:tabSize} ${--use-tabs:!insertSpaces} --config-precedence=file-override --print-width=80"
+
 local prettier = {
   formatCanRange = true,
-  formatCommand = "prettier --stdin --stdin-filepath '${INPUT}' ${--range-start:charStart} ${--range-end:charEnd} ${--tab-width:tabSize} ${--use-tabs:!insertSpaces} --config-precedence=file-override --prose-wrap=always --print-width=80",
+  formatCommand = prettier_cmd .. " --prose-wrap=always",
+  formatStdin = true,
+}
+
+local prettier_yaml = {
+  formatCanRange = true,
+  formatCommand = prettier_cmd .. " --prose-wrap=never",
   formatStdin = true,
 }
 
@@ -68,7 +77,7 @@ local languages = {
   terraform = { terraformfmt },
   typescript = { prettier },
   typescriptreact = { prettier },
-  yaml = { prettier },
+  yaml = { prettier_yaml },
 }
 
 return {

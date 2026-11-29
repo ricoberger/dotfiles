@@ -2,15 +2,7 @@
   "defaultProvider": "github-copilot",
   "defaultModel": "claude-opus-5.5",
   "defaultThinkingLevel": "medium",
-  "defaultTools": [
-    "read",
-    "bash",
-    "edit",
-    "write",
-    "grep",
-    "find",
-    "ls"
-  ],
+  "defaultTools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
   "theme": "catppuccin-macchiato",
   "compaction": {
     "enabled": true,

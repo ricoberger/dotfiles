@@ -151,11 +151,15 @@ export default function (pi: ExtensionAPI) {
     for (const entry of entries as any[]) {
       if (entry.type === "usage") {
         add(entry.usage);
-      } else if (entry.type === "message" && entry.message.role === "assistant") {
+      } else if (
+        entry.type === "message" &&
+        entry.message.role === "assistant"
+      ) {
         const u = (entry.message as AssistantMessage).usage;
         add(u);
         const prompt = u.input + u.cacheRead + u.cacheWrite;
-        latestCacheHitRate = prompt > 0 ? (u.cacheRead / prompt) * 100 : undefined;
+        latestCacheHitRate =
+          prompt > 0 ? (u.cacheRead / prompt) * 100 : undefined;
       } else if (
         entry.type === "message" &&
         entry.message.role === "toolResult" &&
@@ -236,7 +240,8 @@ export default function (pi: ExtensionAPI) {
     }
 
     const contextUsage = ctx.getContextUsage();
-    const contextWindow = contextUsage?.contextWindow ?? model?.contextWindow ?? 0;
+    const contextWindow =
+      contextUsage?.contextWindow ?? model?.contextWindow ?? 0;
     const percentValue = contextUsage?.percent ?? 0;
     const percent =
       contextUsage?.percent !== null && contextUsage?.percent !== undefined
@@ -265,20 +270,25 @@ export default function (pi: ExtensionAPI) {
     if (model?.reasoning) {
       const level = ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "off";
       rightNoProvider =
-        level === "off" ? `${modelName} • thinking off` : `${modelName} • ${level}`;
+        level === "off"
+          ? `${modelName} • thinking off`
+          : `${modelName} • ${level}`;
     }
     const minPadding = 2;
     let right = rightNoProvider;
     if (footerData.getAvailableProviderCount() > 1 && model) {
       right = `(${model.provider}) ${rightNoProvider}`;
-      if (leftWidth + minPadding + visibleWidth(right) > width) right = rightNoProvider;
+      if (leftWidth + minPadding + visibleWidth(right) > width)
+        right = rightNoProvider;
     }
 
     let statsLine = left;
     const available = width - leftWidth - minPadding;
     if (available > 0) {
       const r = truncateToWidth(right, available, "");
-      const padding = " ".repeat(Math.max(minPadding, width - leftWidth - visibleWidth(r)));
+      const padding = " ".repeat(
+        Math.max(minPadding, width - leftWidth - visibleWidth(r)),
+      );
       statsLine = left + theme.fg("dim", padding + r);
     }
 

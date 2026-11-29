@@ -2,9 +2,7 @@
   "lspServers": {
     "bashls": {
       "command": "bash-language-server",
-      "args": [
-        "start"
-      ],
+      "args": ["start"],
       "fileExtensions": {
         ".sh": "shellscript",
         ".bash": "shellscript",
@@ -14,19 +12,14 @@
     },
     "dartls": {
       "command": "dart",
-      "args": [
-        "language-server",
-        "--protocol=lsp"
-      ],
+      "args": ["language-server", "--protocol=lsp"],
       "fileExtensions": {
         ".dart": "dart"
       }
     },
     "dockerls": {
       "command": "docker-langserver",
-      "args": [
-        "--stdio"
-      ],
+      "args": ["--stdio"],
       "fileExtensions": {
         ".dockerfile": "dockerfile"
       }
@@ -45,9 +38,7 @@
     },
     "pyright": {
       "command": "pyright-langserver",
-      "args": [
-        "--stdio"
-      ],
+      "args": ["--stdio"],
       "fileExtensions": {
         ".py": "python",
         ".pyi": "python"
@@ -61,9 +52,7 @@
     },
     "terraformls": {
       "command": "terraform-ls",
-      "args": [
-        "serve"
-      ],
+      "args": ["serve"],
       "fileExtensions": {
         ".tf": "terraform",
         ".tfvars": "terraform-vars"
@@ -71,10 +60,7 @@
     },
     "tsgo": {
       "command": "tsgo",
-      "args": [
-        "--lsp",
-        "--stdio"
-      ],
+      "args": ["--lsp", "--stdio"],
       "fileExtensions": {
         ".js": "javascript",
         ".jsx": "javascriptreact",
@@ -88,9 +74,7 @@
     },
     "yamlls": {
       "command": "yaml-language-server",
-      "args": [
-        "--stdio"
-      ],
+      "args": ["--stdio"],
       "fileExtensions": {
         ".yaml": "yaml",
         ".yml": "yaml"
