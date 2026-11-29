@@ -882,8 +882,59 @@ vim.api.nvim_create_autocmd("LspAttach", {
         vim.wo[win][0].foldexpr = "v:lua.vim.lsp.foldexpr()"
       end
 
+      -- Organize imports and format Dart files on save. The Dart language
+      -- server registers its formatting capability dynamically after the
+      -- initialization, so it is not detected by the generic auto-format below
+      -- and is handled here instead. The imports are organized first, so that
+      -- they are also formatted. The server either returns the edit directly or
+      -- a command, which sends the edit via "workspace/applyEdit", so both
+      -- cases are handled.
+      if client.name == "dartls" then
+        vim.api.nvim_create_autocmd("BufWritePre", {
+          buffer = buffer,
+          callback = function()
+            local params =
+              vim.lsp.util.make_range_params(0, client.offset_encoding)
+            params.context = {
+              only = { "source.organizeImports" },
+              diagnostics = {},
+            }
+            local res = client:request_sync(
+              "textDocument/codeAction",
+              params,
+              3000,
+              buffer
+            )
+            for _, action in ipairs(res and res.result or {}) do
+              if action.edit then
+                vim.lsp.util.apply_workspace_edit(
+                  action.edit,
+                  client.offset_encoding
+                )
+              end
+              if action.command then
+                local command = type(action.command) == "table"
+                    and action.command
+                  or action
+                client:request_sync(
+                  "workspace/executeCommand",
+                  command,
+                  3000,
+                  buffer
+                )
+              end
+            end
+
+            vim.lsp.buf.format({ bufnr = buffer, id = client.id })
+          end,
+        })
+      end
+
       -- Auto-format on save.
-      if client:supports_method("textDocument/formatting") then
+      if
+        client.name ~= "dartls"
+        and client:supports_method("textDocument/formatting")
+      then
         vim.api.nvim_create_autocmd("BufWritePre", {
           buffer = buffer,
           callback = function()

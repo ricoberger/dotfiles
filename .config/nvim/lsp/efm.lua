@@ -1,8 +1,3 @@
-local dartfmt = {
-  formatCommand = "dart format --output show",
-  formatStdin = true,
-}
-
 local gofmt = {
   formatCommand = "gofmt",
   formatStdin = true,
@@ -64,7 +59,6 @@ local terraformfmt = {
 
 local languages = {
   css = { prettier },
-  dart = { dartfmt },
   html = { prettier },
   go = { gofmt, goimports },
   javascript = { prettier },
