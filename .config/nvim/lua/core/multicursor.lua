@@ -7,26 +7,29 @@ local M = {}
 -- session's pattern across presses.
 local last_pattern
 
+local mc_ns = vim.api.nvim_create_namespace("nvim.multicursor")
+
 -- Place an extra cursor at { row (1-based), col (0-based) }. Cursors are
 -- extmarks in the "nvim.multicursor" namespace (see ":help mcursor-api");
 -- setting one adds a cursor unless one is already there.
 local function add_cursor(row, col)
-  local ns = vim.api.nvim_create_namespace("nvim.multicursor")
-  vim.api.nvim_buf_set_extmark(0, ns, row - 1, col, {})
+  vim.api.nvim_buf_set_extmark(0, mc_ns, row - 1, col, {})
 end
 
 -- Multiple cursors are provided by Neovim's built-in multicursor support
--- (see ":help multiple-cursors"), so no plugin is required. The built-in
--- commands already cover most operations:
+-- (see ":help multicursor"), so no plugin is required. The built-in commands
+-- already cover most operations:
 --
---   Q            Toggle a cursor at the current position.
---   {Visual}Q    Place a cursor on each line of the selection.
---   q=           Toggle follow-mode (motions replay per cursor).
---   1q=          Enable follow-mode.
---   2q=          Disable follow-mode.
---   ]C / [C      Jump to the next / previous cursor.
---   gQ           Restore the previous multicursors.
---   <c-l>        Clear all cursors (and the search highlight).
+--   Q                   Toggle a cursor at the current position.
+--   {Visual}Q           Place a cursor on each line of the selection.
+--   zq{motion}          Place a cursor at every target of {motion} (e.g. zq*).
+--   {Visual}zq{motion}  Same, limited to the Visual selection.
+--   q=                  Toggle 'follow' mode (motions replay per cursor).
+--   1q= / 2q=           Enable / disable 'follow' mode.
+--   ]C / [C             Jump to the next / previous cursor (also after clear).
+--   gQ                  Restore the previous multicursors.
+--   g<c-a>              Insert an ascending counter at each cursor.
+--   <c-l>               Clear all cursors (and the search highlight).
 --
 -- The keymaps below reproduce the behaviour of the multicursor.nvim plugin
 -- that is not available through a single built-in key:
@@ -78,63 +81,34 @@ local function match_cursors(pattern, sline, eline)
   for i = 2, #matches do
     add_cursor(matches[i].lnum, matches[i].byteidx)
   end
-  vim.api.nvim_feedkeys(vim.keycode("1q="), "n", false)
+  vim.bo.follow = true
 end
 
 -- Whether a multicursor session is currently active (cursors exist).
 local function session_active()
-  local ns = vim.api.nvim_get_namespaces()["nvim.multicursor"]
-  return ns ~= nil
-    and #vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, { limit = 1 }) > 0
+  return #vim.api.nvim_buf_get_extmarks(0, mc_ns, 0, -1, { limit = 1 }) > 0
 end
 
--- Return the position { row (1-based), col (0-based) } of the "frontier"
--- cursor: the primary cursor together with every extra cursor, reduced to the
--- furthest one in the given direction (the lowest for delta > 0, the highest
--- for delta < 0, the last in buffer order for a forward search).
-local function frontier(compare)
-  local best = vim.api.nvim_win_get_cursor(0)
-  local ns = vim.api.nvim_get_namespaces()["nvim.multicursor"]
-  if ns then
-    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {})) do
-      local p = { m[2] + 1, m[3] }
-      if compare(p, best) then
-        best = p
-      end
-    end
-  end
-  return best
-end
-
--- Add a cursor on the line above / below the column, keeping the current
--- column, and enable follow-mode so subsequent edits/motions replay across all
--- cursors. The primary cursor is deliberately kept in place: Neovim replays a
--- mapping's keys at every cursor when the mapping moves the primary by API
--- while follow-mode is enabled (see Neovim's mc_clock_edge), which would
--- corrupt the cursor set on the next press. Extending the column only by
--- placing extra cursors avoids that, and the primary still participates in the
--- replayed edits.
+-- Add a cursor on the line above / below, keeping the current column, advance
+-- the primary cursor to it so the viewport follows, and enable 'follow' mode.
 local function add_line_cursor(delta)
   return function()
-    local col = vim.api.nvim_win_get_cursor(0)[2]
-    local edge = frontier(function(p, best)
-      return delta > 0 and p[1] > best[1] or delta < 0 and p[1] < best[1]
-    end)
-    local target = edge[1] + delta
+    local pos = vim.api.nvim_win_get_cursor(0)
+    local row, col = pos[1], pos[2]
+    local target = row + delta
     if target < 1 or target > vim.fn.line("$") then
       return
     end
+    add_cursor(row, col)
     local target_col = math.min(col, math.max(#vim.fn.getline(target) - 1, 0))
-    add_cursor(target, target_col)
-    vim.api.nvim_feedkeys(vim.keycode("1q="), "n", false)
+    vim.api.nvim_win_set_cursor(0, { target, target_col })
+    vim.bo.follow = true
   end
 end
 
 -- Create a cursor for the next occurrence of the word under the cursor (or the
--- Visual selection) and enable follow-mode. Repeated presses add a cursor at
--- each further occurrence. As with add_line_cursor, the primary cursor is kept
--- in place (it stays on the first match and still participates in edits) so
--- that follow-mode does not cause the mapping to cascade across cursors.
+-- Visual selection), advance the primary cursor to it so the viewport follows,
+-- and enable 'follow' mode. Repeated presses add cursors incrementally.
 local function add_next()
   local mode = vim.fn.mode()
   local visual = mode == "v" or mode == "V" or mode == "\22"
@@ -143,8 +117,7 @@ local function add_next()
   -- so a session started from a Visual selection keeps matching the whole
   -- selection rather than falling back to the leading word.
   local active = session_active()
-  local pattern = (not visual and active) and last_pattern
-    or search_pattern()
+  local pattern = (not visual and active) and last_pattern or search_pattern()
   if visual then
     -- Put the primary cursor on the start of the selection (where the matched
     -- text begins) rather than where the cursor happens to sit after leaving
@@ -155,8 +128,7 @@ local function add_next()
     vim.api.nvim_win_set_cursor(0, { s[2], s[3] - 1 })
   elseif not active then
     -- On a fresh Normal-mode start, snap the primary to the start of the word
-    -- so it lands on the match boundary (matching every occurrence). This is
-    -- safe: follow-mode is still off on the first press, so it cannot cascade.
+    -- so it lands on the match boundary (matching every occurrence).
     vim.fn.search(pattern, "bcW")
   end
   last_pattern = pattern
@@ -169,21 +141,15 @@ local function add_next()
     local covered = {}
     local pr = vim.api.nvim_win_get_cursor(0)
     covered[pr[1] .. ":" .. pr[2]] = true
-    local ns = vim.api.nvim_get_namespaces()["nvim.multicursor"]
-    if ns then
-      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, {})) do
-        covered[(m[2] + 1) .. ":" .. m[3]] = true
-      end
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(0, mc_ns, 0, -1, {})) do
+      covered[(m[2] + 1) .. ":" .. m[3]] = true
     end
-    -- Walk the matches starting after the furthest cursor and wrapping around,
-    -- then add the first one that is not already covered. When every match is
-    -- covered this is a no-op.
-    local edge = frontier(function(p, best)
-      return p[1] > best[1] or (p[1] == best[1] and p[2] > best[2])
-    end)
+    -- Walk the matches starting after the primary cursor and wrapping around,
+    -- then leave an extra cursor behind and move the primary onto the first
+    -- uncovered match. When every match is covered this is a no-op.
     local after, wrapped = {}, {}
     for _, m in ipairs(matches) do
-      if m.lnum > edge[1] or (m.lnum == edge[1] and m.byteidx > edge[2]) then
+      if m.lnum > pr[1] or (m.lnum == pr[1] and m.byteidx > pr[2]) then
         after[#after + 1] = m
       else
         wrapped[#wrapped + 1] = m
@@ -192,12 +158,13 @@ local function add_next()
     vim.list_extend(after, wrapped)
     for _, m in ipairs(after) do
       if not covered[m.lnum .. ":" .. m.byteidx] then
-        add_cursor(m.lnum, m.byteidx)
+        add_cursor(pr[1], pr[2])
+        vim.api.nvim_win_set_cursor(0, { m.lnum, m.byteidx })
         break
       end
     end
   end
-  vim.api.nvim_feedkeys(vim.keycode("1q="), "n", false)
+  vim.bo.follow = true
 end
 
 -- Create a cursor for all occurrences of the word under the cursor (or the
