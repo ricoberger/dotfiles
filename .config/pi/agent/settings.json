@@ -1,6 +1,6 @@
 {
   "defaultProvider": "github-copilot",
-  "defaultModel": "claude-opus-5.5",
+  "defaultModel": "gemini-4-neon",
   "defaultThinkingLevel": "medium",
   "defaultTools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
   "theme": "catppuccin-macchiato",
