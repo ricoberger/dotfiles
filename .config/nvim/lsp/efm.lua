@@ -8,17 +8,18 @@ local goimports = {
   formatStdin = true,
 }
 
-local jq = {
-  formatCommand = "jq",
-  formatStdin = true,
-}
-
 local prettier_cmd =
   "prettier --stdin --stdin-filepath '${INPUT}' ${--range-start:charStart} ${--range-end:charEnd} ${--tab-width:tabSize} ${--use-tabs:!insertSpaces} --config-precedence=file-override --print-width=80"
 
 local prettier = {
   formatCanRange = true,
   formatCommand = prettier_cmd .. " --prose-wrap=always",
+  formatStdin = true,
+}
+
+local prettier_json = {
+  formatCanRange = true,
+  formatCommand = prettier_cmd .. " --parser=json",
   formatStdin = true,
 }
 
@@ -63,7 +64,8 @@ local languages = {
   go = { gofmt, goimports },
   javascript = { prettier },
   javascriptreact = { prettier },
-  json = { jq },
+  json = { prettier_json },
+  jsonc = { prettier },
   lua = { stylua },
   markdown = { prettier },
   python = { ruff },
