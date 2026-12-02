@@ -374,6 +374,12 @@ require("catppuccin").setup({
   },
   custom_highlights = function(colors)
     local highlights = {
+      -- Align comment tags with diagnostic colors and stop LSP semantic tokens
+      -- from overwriting treesitter's "comment" injection.
+      ["@lsp.type.comment"] = {},
+      ["@comment.note"] = { fg = colors.base, bg = colors.sky },
+      ["@comment.todo"] = { fg = colors.base, bg = colors.teal },
+
       -- Picker (see "lua/core/picker.lua").
       PickerNormal = { bg = colors.base },
       PickerBorder = { bg = colors.base, fg = colors.blue },
@@ -650,6 +656,7 @@ require("nvim-treesitter").setup({
 
 local ts_parsers = {
   "bash",
+  "comment",
   "css",
   "dart",
   "diff",

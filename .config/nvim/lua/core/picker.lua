@@ -714,10 +714,11 @@ function M.grep_word(opts)
   )
 end
 
--- Grep for common todo / warning tags (todo, fixme, bug, ...).
+-- Grep for common todo / warning tags matching the "comment" treesitter
+-- parser's highlight queries.
 function M.grep_todos(opts)
   M.grep_pattern(
-    [[(?i)(todo|warn|info|xxx|bug|fixme|fixit|issue):]],
+    [[\b(TODO|WIP|NOTE|XXX|INFO|DOCS|PERF|TEST|HACK|WARNING|WARN|FIX|FIXME|BUG|ERROR):]],
     vim.tbl_extend("force", { icon = "", title = "Todos" }, opts or {})
   )
 end
