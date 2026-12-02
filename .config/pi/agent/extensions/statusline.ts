@@ -5,7 +5,7 @@
  * re-implementation of it that adds a timer to the stats line:
  *
  *   ~/path/to/repo (branch) • session name
- *   ↑in ↓out R… W… CH…% $cost ctx%/window (auto) ⏱ active (Σ total)   model • thinking
+ *   ↑in ↓out R… W… CH…% $cost ctx%/window (auto) 󰔟 active (Σ total)   model • thinking
  *   extension statuses (from ctx.ui.setStatus)
  *
  * Timers (both start with the first message of the session):
@@ -198,7 +198,7 @@ export default function (pi: ExtensionAPI) {
     const now = Date.now();
     const active = formatDuration(activeMs(now));
     const total = formatDuration(now - firstStartedAt);
-    return theme.fg("dim", `⏱ ${active} (Σ ${total})`);
+    return theme.fg("dim", `󰔟 ${active} (Σ ${total})`);
   }
 
   function renderFooter(

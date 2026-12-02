@@ -1245,7 +1245,7 @@ export default function (pi: ExtensionAPI) {
         const r = details.results[0];
         const isError = isFailedResult(r);
         const icon = isError
-          ? theme.fg("error", "✗")
+          ? theme.fg("error", "×")
           : theme.fg("success", "✓");
         const displayItems = getDisplayItems(r.messages);
         const finalOutput = getFinalOutput(r.messages);
@@ -1346,7 +1346,7 @@ export default function (pi: ExtensionAPI) {
         const icon =
           successCount === details.results.length
             ? theme.fg("success", "✓")
-            : theme.fg("error", "✗");
+            : theme.fg("error", "×");
 
         if (expanded) {
           const container = new Container();
@@ -1368,7 +1368,7 @@ export default function (pi: ExtensionAPI) {
             const rIcon =
               r.exitCode === 0
                 ? theme.fg("success", "✓")
-                : theme.fg("error", "✗");
+                : theme.fg("error", "×");
             const displayItems = getDisplayItems(r.messages);
             const finalOutput = getFinalOutput(r.messages);
 
@@ -1439,7 +1439,7 @@ export default function (pi: ExtensionAPI) {
           const rIcon =
             r.exitCode === 0
               ? theme.fg("success", "✓")
-              : theme.fg("error", "✗");
+              : theme.fg("error", "×");
           const displayItems = getDisplayItems(r.messages);
           text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
           if (displayItems.length === 0)
@@ -1462,7 +1462,7 @@ export default function (pi: ExtensionAPI) {
         ).length;
         const isRunning = running > 0;
         const icon = isRunning
-          ? theme.fg("warning", "⏳")
+          ? theme.fg("warning", "")
           : failCount > 0
             ? theme.fg("warning", "◐")
             : theme.fg("success", "✓");
@@ -1482,7 +1482,7 @@ export default function (pi: ExtensionAPI) {
 
           for (const r of details.results) {
             const rIcon = isFailedResult(r)
-              ? theme.fg("error", "✗")
+              ? theme.fg("error", "×")
               : theme.fg("success", "✓");
             const displayItems = getDisplayItems(r.messages);
             const finalOutput = getFinalOutput(r.messages);
@@ -1549,9 +1549,9 @@ export default function (pi: ExtensionAPI) {
         for (const r of details.results) {
           const rIcon =
             r.exitCode === -1
-              ? theme.fg("warning", "⏳")
+              ? theme.fg("warning", "")
               : isFailedResult(r)
-                ? theme.fg("error", "✗")
+                ? theme.fg("error", "×")
                 : theme.fg("success", "✓");
           const displayItems = getDisplayItems(r.messages);
           text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;

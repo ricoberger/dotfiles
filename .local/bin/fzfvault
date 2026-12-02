@@ -47,7 +47,7 @@ if [[ "$1" == "__list" ]]; then
     | .[]
     | .name as $n
     | if .folder
-      then $n + "\t" + "\u001b[34m\uf07b " + $n + "\u001b[0m"
+      then $n + "\t" + "\u001b[34m󰉋 " + $n + "\u001b[0m"
       else $n + "\t" + "\u001b[36m\uf084 \u001b[0m" + $n
       end
   '

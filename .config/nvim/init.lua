@@ -1067,10 +1067,10 @@ require("core.statusline")
 
 local icons_git = {
   -- Change type
-  added = "✚",
+  added = "+",
   modified = "○",
-  deleted = "✖",
-  untracked = "",
+  deleted = "×",
+  untracked = "?",
 }
 
 -- Install gitsigns and use our icons instead of the default ones.
@@ -1095,7 +1095,7 @@ require("gitsigns").setup({
   },
   signs_staged = {
     add = { text = icons_git.added },
-    change = { text = icons_git.deleted },
+    change = { text = icons_git.modified },
     delete = { text = icons_git.deleted },
     topdelete = { text = icons_git.deleted },
     changedelete = { text = icons_git.modified },

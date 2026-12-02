@@ -248,19 +248,19 @@ format_stat() {
 
 # Status icons, the same as the git icons in ~/.config/nvim/init.lua.
 declare -A GIT_ICONS=(
-  [A]="✚"
+  [A]="+"
   [M]="○"
   [T]="○"
-  [D]="✖"
+  [D]="×"
   [R]=$'\U000f0055'
   [C]=$'\U000f0055'
   [U]=$'\ue727'
-  [?]=$'\uf128'
+  [?]="?"
   [" "]=" "
 )
 GIT_ICON_STAGED=$'\U000f0c52'
 GIT_ICON_UNSTAGED=$'\U000f0131'
-GIT_ICON_COMMIT=$'\U000f0718'
+GIT_ICON_COMMIT=$'\uf417'
 GIT_RESET=$'\e[0m'
 GIT_GRAY=$'\e[90m'
 GIT_BOLD=$'\e[1m'
@@ -646,14 +646,14 @@ list_pr() {
           "\u2800"
         ] | join("\n")),
         row("checks"; $pr.url; "checks";
-          field("Checks") + color("red") + "✖ \($failed) " + color("yellow") + "● \($running) "
+          field("Checks") + color("red") + "× \($failed) " + color("yellow") + "● \($running) "
           + color("green") + "✓ \($passed)" + reset),
         (.checks
          | map(. + {order: ({fail: 0, cancel: 1, pending: 2, pass: 3, skipping: 4}[.bucket] // 5)})
          | sort_by(.order, .workflow, .name)
          | .[]
-         | (if .bucket == "fail" then color("red") + "✖"
-            elif .bucket == "cancel" then color("gray") + "⊘"
+         | (if .bucket == "fail" then color("red") + "×"
+            elif .bucket == "cancel" then color("gray") + "−"
             elif .bucket == "pending" then color("yellow") + "●"
             elif .bucket == "pass" then color("green") + "✓"
             else color("gray") + "○" end) as $icon

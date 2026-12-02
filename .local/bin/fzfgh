@@ -682,8 +682,8 @@ build_pr_preview() {
         ["", "# Checks", "", "| Status | Check |", "|---|---|"]
         + [ .[]
             | (.bucket // "" | ascii_downcase) as $b
-            | (if $b=="pass" then "\u2713" elif $b=="fail" then "\u2717" elif $b=="pending" then "\u25cf"
-               elif $b=="skipping" then "\u25cb" elif $b=="cancel" then "\u2298" else "\u2022" end) as $icon
+            | (if $b=="pass" then "\u2713" elif $b=="fail" then "\u00d7" elif $b=="pending" then "\u25cf"
+               elif $b=="skipping" then "\u25cb" elif $b=="cancel" then "\u2212" else "\u2022" end) as $icon
             | (if (.workflow // "") == "" then (.name // "-") else ((.workflow) + " / " + (.name // "-")) end) as $check
             | "| " + $icon + " " + (.state // .bucket // "-") + " | " + $check + " |"
           ]
@@ -1667,10 +1667,11 @@ if [[ "$1" == "__checks" ]]; then
     .[]
     | (.link // "") as $link
     | (.state // "") as $state
-    | (if ($state|ascii_upcase) == "SUCCESS" then {ic:"\uf00c", c:"green"}
-       elif ($state|ascii_upcase | test("FAIL|ERROR|TIMED_OUT|CANCELLED|ACTION_REQUIRED|STARTUP_FAILURE")) then {ic:"\u2716", c:"red"}
-       elif ($state|ascii_upcase | test("SKIP|NEUTRAL")) then {ic:"\uebb5", c:"gray"}
-       else {ic:"\uea71", c:"yellow"} end) as $s
+    | (if ($state|ascii_upcase) == "SUCCESS" then {ic:"\u2713", c:"green"}
+       elif ($state|ascii_upcase) == "CANCELLED" then {ic:"\u2212", c:"gray"}
+       elif ($state|ascii_upcase | test("FAIL|ERROR|TIMED_OUT|ACTION_REQUIRED|STARTUP_FAILURE")) then {ic:"\u00d7", c:"red"}
+       elif ($state|ascii_upcase | test("SKIP|NEUTRAL")) then {ic:"\u25cb", c:"gray"}
+       else {ic:"\u25cf", c:"yellow"} end) as $s
     | (if (.workflow // "") == "" then (.name // "-") else (.workflow + " / " + (.name // "-")) end) as $label
     | $link + "\t"
       + "\u001b[" + color($s.c) + "m" + $s.ic + "\u001b[0m " + $label
