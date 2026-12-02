@@ -432,26 +432,21 @@ vim.cmd.colorscheme("catppuccin-nvim")
 -- Open the built-in directory browser (the "dir" plugin) for the directory of
 -- the current buffer, or the current working directory when the buffer has no
 -- name. Editing a directory path opens a read-only listing that can be
--- navigated with "<CR>" (open entry) and "-" (parent directory). The
--- "core.explorer" module adds file operations to these directory buffers:
--- "<Tab>" marks files, "<C-s>", "<C-v>" and "<C-t>" open the marked files (or
--- the entry under the cursor) in a split, vertical split or new tab, "<C-q>"
--- lists all marks in the quickfix list, "s" greps the directory, "n" creates a
--- new file, "d" deletes, "r" renames, "m" moves and "c" copies the marked files
--- into the current directory and "=" diffs two marked files.
+-- navigated with "<CR>" (open entry), "-" (parent directory), "a"/"o" (split
+-- keeping focus) and "R" (reload). The "core.explorer" module adds file
+-- operations to these directory buffers: "<Tab>" marks files, "<Esc>" clears
+-- marks, "<C-s>", "<C-v>" and "<C-t>" open the marked files (or the entry under
+-- the cursor) in a split, vertical split or new tab, "<C-q>" lists all marks in
+-- the quickfix list, "<M-n>" creates a new file, "<M-d>" deletes, "<M-r>"
+-- renames, "<M-m>" moves, "<M-c>" copies and "=" diffs two marked files.
 require("core.explorer").setup()
 
 vim.keymap.set("n", "<leader>ee", function()
-  local bufname = vim.api.nvim_buf_get_name(0)
-  local dir
-  if bufname == "" then
-    dir = vim.fn.getcwd()
-  elseif vim.fn.isdirectory(bufname) == 1 then
-    dir = bufname
+  if vim.bo.filetype == "directory" then
+    vim.cmd.edit()
   else
-    dir = vim.fn.fnamemodify(bufname, ":p:h")
+    vim.api.nvim_feedkeys(vim.keycode("<Plug>(nvim-dir-up)"), "m", false)
   end
-  vim.cmd.edit(vim.fn.fnameescape(dir))
 end)
 
 -- Keymap to save a file without running any auto commands and with creating

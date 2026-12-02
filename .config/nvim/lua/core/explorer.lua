@@ -28,7 +28,8 @@ local function line_path(buf, lnum)
   end
   local name = line:gsub("%z", "\n")
   return vim.fs.normalize(
-    vim.fs.abspath(vim.fs.joinpath(vim.api.nvim_buf_get_name(buf), name))
+    vim.fs.abspath(vim.fs.joinpath(vim.api.nvim_buf_get_name(buf), name)),
+    { plain = true }
   )
 end
 
@@ -66,16 +67,10 @@ local function clear_marks()
   marked = {}
 end
 
--- Reload the current directory listing and re-display the marks.
-local function reload()
-  require("nvim.dir")._reload()
-  redisplay(vim.api.nvim_get_current_buf())
-end
-
 -- Clear the marks and reload the current directory listing after an operation.
 local function after_op()
   clear_marks()
-  reload()
+  vim.cmd.edit()
 end
 
 -- Toggle the mark of the file on line "lnum" of "buf".
@@ -313,7 +308,7 @@ function M.create()
       return
     end
   end
-  reload()
+  vim.cmd.edit()
 end
 
 -- Open the target files with "cmd" ("split", "vsplit" or "tabedit"). Operates
@@ -416,12 +411,22 @@ function M.setup()
     end,
   })
 
-  -- Re-display marks when re-entering an already opened directory buffer (the
-  -- dir plugin reuses buffers and re-renders their contents).
+  -- Re-display marks after every directory render, including reloads ("R" /
+  -- ":edit") and any DirReadPost sorting or filtering.
+  vim.api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "DirReadPost",
+    callback = function(ev)
+      redisplay(ev.buf)
+    end,
+  })
+
+  -- Re-display marks when switching back to an already opened directory buffer
+  -- (marks may have changed while visiting another directory).
   vim.api.nvim_create_autocmd("BufWinEnter", {
     group = group,
     callback = function(ev)
-      if vim.b[ev.buf].nvim_dir ~= nil then
+      if vim.bo[ev.buf].filetype == "directory" then
         redisplay(ev.buf)
       end
     end,
