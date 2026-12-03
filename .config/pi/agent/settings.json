@@ -43,7 +43,7 @@
     "blockImages": false
   },
   "enableSkillCommands": true,
-  "showHardwareCursor": false,
+  "showHardwareCursor": true,
   "httpIdleTimeoutMs": 300000,
   "quietStartup": true
 }
