@@ -1444,6 +1444,10 @@ cmd_worktrees_delete() {
 
 cmd_worktrees() {
   init
+  set_title "fzftasks worktrees"
+  rex_set_labels "fzftasks worktrees"
+  trap 'rex_restore_labels; set_title ""' EXIT
+  trap 'exit' HUP TERM
   "$SCRIPT" __worktrees-list | fzf \
     --ansi \
     --delimiter $'\t' \
