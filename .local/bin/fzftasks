@@ -718,6 +718,17 @@ rex_type_command() {
   printf '%s' "$3" | rex send -s "$1" -b "$2" && rex send-key -s "$1" -b "$2" enter
 }
 
+# Switch the Rex app showing the current pane to SESSION. Passing -C with the
+# owning client avoids ambiguity when multiple Rex apps (e.g. Mac + iPad) are
+# connected at the same time.
+rex_select_session() {
+  local session="$1" client args=()
+  client="$(rex block ls -s "$REX_BLOCK" --json 2>/dev/null |
+    jq -r --arg block "$REX_BLOCK" '.blocks[]? | select(.block_id == $block) | .owner // empty')"
+  [[ "$client" == client:* ]] && args=(-C "$client")
+  rex "${args[@]}" do session.select session_id="$session" >/dev/null 2>&1
+}
+
 # Open the item's layout in a new Rex session labelled LABEL: a terminal in the
 # workspace running CMD and, if SPLIT_CMD is given, a split on the right running
 # SPLIT_CMD. With SIDEBAR set, the Rex sidebar (sidebar_toggle action in
@@ -739,7 +750,7 @@ open_rex() {
     rex_type_command "$session" "$block" "$split_cmd" || return 1
   fi
 
-  if ! rex do session.select session_id="$session" >/dev/null 2>&1; then
+  if ! rex_select_session "$session"; then
     echo "Opened the Rex session \"$label\", but could not switch to it"
     echo "(turn on \"Remote Control\" in the Rex settings under \"Server > Client Info\")"
     pause
@@ -784,7 +795,7 @@ select_rex_session() {
   session="$(rex ls --json 2>/dev/null | jq -r --arg label "$label" '[.sessions[]? | select(.label == $label)][-1].session_id // empty')"
   [[ -n "$session" ]] || return 1
 
-  if ! rex do session.select session_id="$session" >/dev/null 2>&1; then
+  if ! rex_select_session "$session"; then
     echo "Found the Rex session \"$label\", but could not switch to it"
     echo "(turn on \"Remote Control\" in the Rex settings under \"Server > Client Info\")"
     pause
