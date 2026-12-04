@@ -191,6 +191,66 @@ local function tiled_layer()
   return window, nil
 end
 
+-- Close any open sidebar in LAYER and return the kind of the closed sidebar
+-- (if any) and a set of closed block IDs.
+local function close_sidebars(session_id, layer)
+  local open
+  local closed = {}
+  for _, b in ipairs(layer.blocks or {}) do
+    if b.label and b.label:sub(1, #sidebar_prefix) == sidebar_prefix then
+      open = b.label:sub(#sidebar_prefix + 1):match("^([^:]+)")
+      closed[b.block_id] = true
+      rex.call("block.close", {
+        session_id = session_id,
+        block_id = b.block_id,
+      })
+    end
+  end
+  return open, closed
+end
+
+-- Ratio of the main area to leave about sidebar_columns columns for a sidebar.
+local function sidebar_ratio(layer, block_id)
+  local ratio = 0.75
+  local size = rex.block.call(terminal, "size", { block_id = block_id })
+  local rect = block_rect(layer.layout, block_id)
+  if size and size.columns and rect and rect[3] > 0 then
+    local total = size.columns / rect[3]
+    ratio = math.min(math.max(1 - sidebar_columns / total, 0.5), 0.95)
+  end
+  return ratio
+end
+
+-- Open a sidebar of KIND on the right of the active tab's tiled layer.
+local function open_sidebar(window, layer, block_id, kind, dir, ratio)
+  ratio = ratio or sidebar_ratio(layer, block_id)
+  local root = layer.layout
+  local split, serr = rex.session.new_split({
+    anchor_id = root.split and root.split.split_id or root.block_id,
+    direction = "horizontal",
+    side = "after",
+    ratio = ratio,
+    focus = false,
+    layout = sidebars[kind](dir),
+  })
+  if serr then
+    return nil, serr
+  end
+
+  -- Autobalance splits (Rex setting) evens out the panes after the split is
+  -- created, so set the width of the sidebar again once that happened.
+  if split and split.block_ids and split.block_ids[1] then
+    rex.exec({ "sleep", "0.3" })
+    rex.session.resize_pane({
+      direction = "horizontal",
+      before_block_id = block_id,
+      after_block_id = split.block_ids[1],
+      ratio = ratio,
+    })
+  end
+  return split
+end
+
 -- Open or close a sidebar in the current tab. A sidebar of another kind is
 -- replaced.
 rex.action({
@@ -216,20 +276,13 @@ rex.action({
       return
     end
 
+    -- Compute the ratio before mutating the layout, while the terminal's
+    -- reported column count and its layout rect fraction are still in sync.
+    local ratio = sidebar_ratio(layer, ctx.block_id or window.focused_block_id)
+
     -- Close the open sidebar. When it is of the requested kind, this toggles
     -- it off; otherwise the requested sidebar is opened instead.
-    local open
-    local closed = {}
-    for _, b in ipairs(layer.blocks or {}) do
-      if b.label and b.label:sub(1, #sidebar_prefix) == sidebar_prefix then
-        open = b.label:sub(#sidebar_prefix + 1):match("^([^:]+)")
-        closed[b.block_id] = true
-        rex.call("block.close", {
-          session_id = ctx.session_id,
-          block_id = b.block_id,
-        })
-      end
-    end
+    local open, closed = close_sidebars(ctx.session_id, layer)
     if open == kind then
       return
     end
@@ -248,39 +301,11 @@ rex.action({
     if not block_id or closed[block_id] then
       block_id = window.focused_block_id
     end
-    local ratio = 0.75
-    local size = rex.block.call(terminal, "size", { block_id = block_id })
-    local rect = block_rect(layer.layout, block_id)
-    if size and size.columns and rect and rect[3] > 0 then
-      local total = size.columns / rect[3]
-      ratio = math.min(math.max(1 - sidebar_columns / total, 0.5), 0.95)
-    end
 
-    local root = layer.layout
     local dir = args.dir or block_dir(block_id)
-    local split, serr = rex.session.new_split({
-      anchor_id = root.split and root.split.split_id or root.block_id,
-      direction = "horizontal",
-      side = "after",
-      ratio = ratio,
-      focus = false,
-      layout = sidebars[kind](dir),
-    })
+    local _, serr = open_sidebar(window, layer, block_id, kind, dir, ratio)
     if serr then
       rex.log("error", "sidebar_toggle: " .. tostring(serr))
-      return
-    end
-
-    -- Autobalance splits (Rex setting) evens out the panes after the split is
-    -- created, so set the width of the sidebar again once that happened.
-    if split and split.block_ids and split.block_ids[1] then
-      rex.exec({ "sleep", "0.3" })
-      rex.session.resize_pane({
-        direction = "horizontal",
-        before_block_id = block_id,
-        after_block_id = split.block_ids[1],
-        ratio = ratio,
-      })
     end
   end,
 })
@@ -309,6 +334,309 @@ rex.action({
       return
     end
     return { block_id = layer.block_ids and layer.block_ids[1] }
+  end,
+})
+
+--------------------------------------------------------------------------------
+-- SESSION / LAYOUT PRESETS
+--------------------------------------------------------------------------------
+
+-- Find a session by its exact label.
+local function find_session_by_label(label)
+  local res, err = rex.call("session.list", {})
+  if not res then
+    return nil, err
+  end
+  for _, s in ipairs(res.sessions or {}) do
+    if s.label == label then
+      return s
+    end
+  end
+  return nil
+end
+
+-- Switch the active Rex client to SESSION_ID when invoked from a client.
+local function select_session(ctx, session_id)
+  if ctx.client_id then
+    rex.client.queue("session.select", { session_id = session_id })
+  end
+end
+
+-- Shorten HOME prefix to "~" for display in pickers.
+local function short_path(path, home)
+  if path == home then
+    return "~"
+  end
+  if path:sub(1, #home + 1) == home .. "/" then
+    return "~" .. path:sub(#home + 1)
+  end
+  return path
+end
+
+-- Default session label derived from a directory path: "<org>/<repo>" for
+-- GitHub clones, otherwise the directory's basename.
+local function default_session_label(dir, home)
+  local gh = home .. "/Documents/GitHub/"
+  if dir:sub(1, #gh) == gh then
+    return dir:sub(#gh + 1)
+  end
+  return dir:match("([^/]+)/?$") or dir
+end
+
+-- Pick a working directory: current pane directory first, followed by the same
+-- directories as the "cdp" shell function (Desktop, Documents, Downloads and
+-- GitHub repositories), plus arbitrary typed paths.
+local function pick_dir(current_dir)
+  local home = os.getenv("HOME")
+  local gh = home .. "/Documents/GitHub"
+  local items = {}
+  local seen = {}
+
+  local function add(path, title, detail)
+    if not path or path == "" or seen[path] then
+      return
+    end
+    seen[path] = true
+    items[#items + 1] = {
+      id = path,
+      title = title or default_session_label(path, home),
+      subtitle = short_path(path, home),
+      icon = "folder",
+      detail = detail,
+    }
+  end
+
+  add(current_dir, nil, "current")
+  add(home .. "/Desktop", "Desktop")
+  add(home .. "/Documents", "Documents")
+  add(home .. "/Downloads", "Downloads")
+
+  local res = rex.exec({
+    "find",
+    gh,
+    "-type",
+    "d",
+    "-maxdepth",
+    "2",
+    "-mindepth",
+    "2",
+  })
+  if res and res.ok then
+    local repos = {}
+    for line in res.stdout:gmatch("[^\r\n]+") do
+      repos[#repos + 1] = line
+    end
+    table.sort(repos)
+    for _, repo in ipairs(repos) do
+      add(repo)
+    end
+  end
+
+  local choice, why = rex.ui.pick({
+    title = "Working directory",
+    placeholder = "Filter directories or type a path",
+    items = items,
+    allow_other = true,
+  })
+  if choice == nil then
+    if why ~= "cancelled" then
+      rex.log("warn", "session_preset: " .. tostring(why))
+    end
+    return nil
+  end
+  if type(choice) == "table" then
+    local path = choice.text
+    if path:sub(1, 2) == "~/" then
+      path = home .. path:sub(2)
+    elseif path == "~" then
+      path = home
+    end
+    return path
+  end
+  return choice
+end
+
+-- Create or switch to predefined sessions ("main", "ipad", "dev") or apply the
+-- dev layout (left + right shell + git sidebar) to the current tab.
+rex.action({
+  name = "session_preset",
+  title = "Open Session / Layout Preset…",
+  category = "Session",
+  args = { preset = "string?", dir = "string?", name = "string?" },
+  run = function(ctx, args)
+    local home = os.getenv("HOME")
+    local preset = args.preset
+    if not preset then
+      local why
+      preset, why = rex.ui.pick({
+        title = "Session / Layout Preset",
+        placeholder = "Choose a preset",
+        items = {
+          { id = "main", title = "main", icon = "terminal" },
+          { id = "ipad", title = "ipad", icon = "terminal" },
+          { id = "dev", title = "dev", icon = "terminal" },
+          { id = "dev-layout", title = "dev-layout", icon = "code" },
+        },
+      })
+      if preset == nil then
+        if why ~= "cancelled" then
+          rex.log("warn", "session_preset: " .. tostring(why))
+        end
+        return
+      end
+    end
+
+    local window, layer = tiled_layer()
+    local ratio = 0.75
+    if layer and layer.layout and ctx.block_id then
+      ratio = sidebar_ratio(layer, ctx.block_id)
+    end
+
+    if preset == "main" then
+      local existing = find_session_by_label("main")
+      if existing then
+        select_session(ctx, existing.session_id)
+        return { session_id = existing.session_id }
+      end
+      local res, err = rex.call("session.create", {
+        label = "main",
+        initial_windows = {
+          {
+            layout = rex.layout.horizontal(
+              ratio,
+              rex.layout.block({
+                flavor = shell,
+                options = { cwd = home, initial_input = "fzftasks\r" },
+              }),
+              sidebars.inbox()
+            ),
+          },
+        },
+      })
+      if not res then
+        rex.log("error", "session_preset: " .. tostring(err))
+        return
+      end
+      select_session(ctx, res.session_id)
+      return { session_id = res.session_id }
+    end
+
+    if preset == "ipad" then
+      local existing = find_session_by_label("ipad")
+      if existing then
+        select_session(ctx, existing.session_id)
+        return { session_id = existing.session_id }
+      end
+      local res, err = rex.call("session.create", {
+        label = "ipad",
+        initial_windows = {
+          {
+            layout = rex.layout.block({
+              flavor = shell,
+              options = { cwd = home, initial_input = "rex-sidebar inbox\r" },
+            }),
+          },
+        },
+      })
+      if not res then
+        rex.log("error", "session_preset: " .. tostring(err))
+        return
+      end
+      select_session(ctx, res.session_id)
+      return { session_id = res.session_id }
+    end
+
+    if preset == "dev" then
+      local current_dir = ctx.block_id and block_dir(ctx.block_id) or home
+      local dir = args.dir or pick_dir(current_dir)
+      if not dir or dir == "" then
+        return
+      end
+      local label = args.name
+      if not label then
+        local why
+        label, why = rex.ui.input({
+          title = "Session name",
+          value = default_session_label(dir, home),
+          confirm = "Create session",
+        })
+        if label == nil then
+          if why ~= "cancelled" then
+            rex.log("warn", "session_preset: " .. tostring(why))
+          end
+          return
+        end
+      end
+      local create_args = {
+        initial_windows = {
+          {
+            layout = rex.layout.horizontal(
+              ratio,
+              rex.layout.horizontal(
+                0.5,
+                rex.layout.block({ flavor = shell, options = { cwd = dir } }),
+                rex.layout.block({ flavor = shell, options = { cwd = dir } })
+              ),
+              sidebars.git(dir)
+            ),
+          },
+        },
+      }
+      if label ~= "" then
+        create_args.label = label
+      end
+      local res, err = rex.call("session.create", create_args)
+      if not res then
+        rex.log("error", "session_preset: " .. tostring(err))
+        return
+      end
+      select_session(ctx, res.session_id)
+      return { session_id = res.session_id }
+    end
+
+    if preset == "dev-layout" then
+      if not layer or not layer.layout then
+        return
+      end
+      local open, closed = close_sidebars(ctx.session_id, layer)
+      if open then
+        window, layer = tiled_layer()
+        if not layer or not layer.layout then
+          return
+        end
+      end
+
+      local block_id = ctx.block_id
+      if not block_id or closed[block_id] then
+        block_id = window.focused_block_id
+      end
+      local dir = args.dir or block_dir(block_id)
+
+      local _, serr = rex.session.new_split({
+        anchor_id = block_id,
+        direction = "horizontal",
+        side = "after",
+        ratio = 0.5,
+        focus = false,
+        layout = rex.layout.block({ flavor = shell, options = { cwd = dir } }),
+      })
+      if serr then
+        rex.log("error", "session_preset: " .. tostring(serr))
+        return
+      end
+
+      window, layer = tiled_layer()
+      if not layer or not layer.layout then
+        return
+      end
+      local _, gerr = open_sidebar(window, layer, block_id, "git", dir, ratio)
+      if gerr then
+        rex.log("error", "session_preset: " .. tostring(gerr))
+      end
+      return
+    end
+
+    rex.log("error", "session_preset: unknown preset " .. tostring(preset))
   end,
 })
 
@@ -400,8 +728,6 @@ local defaults = {
   "cmd+w",
   "ctrl+cmd+f",
   "ctrl+cmd+i",
-  "ctrl+shift+pagedown",
-  "ctrl+shift+pageup",
   "ctrl+shift+tab",
   "ctrl+tab",
   "shift+cmd+,",
@@ -446,6 +772,7 @@ rex.bind("cmd+s>r", "session.rename")
 rex.bind("cmd+s>s", "session.switch")
 rex.bind("cmd+s>c", "session.close")
 rex.bind("cmd+s>f", "session.refresh")
+rex.bind("cmd+s>p", "session_preset")
 
 -- Tabs
 rex.bind("cmd+t", "client.tab.new")
