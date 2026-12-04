@@ -804,8 +804,13 @@ if ! FZFALERTMANAGER_DIR="$(mktemp -d -t fzfalertmanager)"; then
   echo "Could not create a temp dir" >&2
   exit 1
 fi
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
 export FZFALERTMANAGER_DIR
-trap 'rm -rf "$FZFALERTMANAGER_DIR"' EXIT
+trap 'rex_restore_labels; set_title ""; rm -rf "$FZFALERTMANAGER_DIR"' EXIT
+trap 'exit' HUP TERM
+set_title "fzfalertmanager"
+rex_set_labels "fzfalertmanager"
 mkdir -p "$FZFALERTMANAGER_DIR/auth" "$FZFALERTMANAGER_DIR/raw" "$FZFALERTMANAGER_DIR/ds"
 
 load_config

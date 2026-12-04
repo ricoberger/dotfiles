@@ -968,6 +968,13 @@ if [[ "$1" == "-h" || "$1" == "--help" ]]; then
   exit 0
 fi
 
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
+trap 'rex_restore_labels; set_title ""' EXIT
+trap 'exit' HUP TERM
+set_title "fzfjira"
+rex_set_labels "fzfjira"
+
 if [[ -n "$1" ]]; then
   # An explicit JQL argument bypasses the filter picker.
   FZFJIRA_JQL="$1"

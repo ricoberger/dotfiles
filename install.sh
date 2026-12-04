@@ -152,6 +152,7 @@ cp $(pwd)/.config/copilot/lsp-config.json ~/.copilot/lsp-config.json
 # Binaries
 echo "\n- Copy Binaries"
 cp -r $(pwd)/.local/bin ~/.local
+cp -r $(pwd)/.local/lib ~/.local
 
 echo "\n- Copy fzftasks Configuration"
 mkdir -p ~/.config

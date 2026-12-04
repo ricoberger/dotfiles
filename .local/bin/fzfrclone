@@ -542,6 +542,13 @@ export FZFRCLONE_RCLONE FZFRCLONE_MEDIA_OPENER FZFRCLONE_TEXT_EDITOR \
 
 ACTION="$SCRIPT __action"
 
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
+trap 'rex_restore_labels; set_title ""' EXIT
+trap 'exit' HUP TERM
+set_title "fzfrclone"
+rex_set_labels "fzfrclone"
+
 # Current location; starts at the top-level view.
 location="$TOP_SENTINEL"
 

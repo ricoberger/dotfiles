@@ -2378,7 +2378,7 @@ run_notifications() {
   # clobber each other's notifications. Removed when this process exits.
   FZFGH_NOTIF_CACHE="$(mktemp -t fzfgh-notifications)"
   export FZFGH_NOTIF_CACHE
-  trap 'rm -f "$FZFGH_NOTIF_CACHE"' EXIT
+  trap 'rex_restore_labels; set_title ""; rm -f "$FZFGH_NOTIF_CACHE"' EXIT
 
   local ROWS
   ROWS="$("$SCRIPT" __list notifications)" || exit 1
@@ -2518,6 +2518,13 @@ load_filters() {
     FZFGH_FILTERS_RESULT=("$@")
   fi
 }
+
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
+trap 'rex_restore_labels; set_title ""' EXIT
+trap 'exit' HUP TERM
+set_title "fzfgh"
+rex_set_labels "fzfgh"
 
 case "${1:-}" in
   "" | notifications)

@@ -594,6 +594,13 @@ if [[ -z "$MOUNT_ROWS" ]]; then
   exit 1
 fi
 
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
+trap 'rex_restore_labels; set_title ""' EXIT
+trap 'exit' HUP TERM
+set_title "fzfvault"
+rex_set_labels "fzfvault"
+
 # Loop the mount picker so esc from the root browse returns here; esc from the
 # picker itself exits fzfvault.
 while true; do

@@ -405,8 +405,13 @@ fi
 FZFE_SORT_STATE="${TMPDIR:-/tmp}/fzfe-sort-$$"
 sort_default="$FZFE_DEFAULT_SORT"
 [[ "$sort_default" != "modified" ]] && sort_default="name"
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
 printf '%s\n' "$sort_default" > "$FZFE_SORT_STATE"
-trap 'rm -f "$FZFE_SORT_STATE"' EXIT
+trap 'rex_restore_labels; set_title ""; rm -f "$FZFE_SORT_STATE"' EXIT
+trap 'exit' HUP TERM
+set_title "fzfe"
+rex_set_labels "fzfe"
 
 # Number of leading (whitespace-delimited) metadata columns before the name:
 # permissions + size + however many words the timestamp format expands to. This

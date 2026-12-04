@@ -291,6 +291,8 @@ status_report() {
   printf '\033]7501;%s\033\\' "$1" >/dev/tty
 }
 
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
 # Encode text as a single-line base64 value without control characters,
 # shortened to $2 characters.
 status_text() {
@@ -1550,6 +1552,10 @@ cmd_pick() {
   clear
   # Identify fzftasks as the program of the item records (see status_item).
   status_report "state=idle:app=fzftasks"
+  set_title "fzftasks"
+  rex_set_labels "fzftasks"
+  trap 'rex_restore_labels; set_title ""; status_report "state=clear"' EXIT
+  trap 'exit' HUP TERM
   "$SCRIPT" __list | fzf \
     --ansi \
     --delimiter $'\t' \
@@ -1586,8 +1592,6 @@ cmd_pick() {
     --bind "alt-n:execute($SCRIPT new)+reload-sync($SCRIPT __list)" \
     --preview-window "right:65%" \
     --preview "$SCRIPT __preview {1}"
-  # Remove all records of the picker from the terminal.
-  status_report "state=clear"
 }
 
 # The dispatch is wrapped in a group with an "exit", so bash parses it

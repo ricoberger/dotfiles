@@ -723,8 +723,13 @@ else
   WATCH_INITIAL="off"
 fi
 WATCH_STATE_FILE="$(mktemp -t fzfk_watch.XXXXXX)"
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
 printf '%s' "$WATCH_INITIAL" >"$WATCH_STATE_FILE"
-trap 'rm -f "$WATCH_STATE_FILE"' EXIT
+trap 'rex_restore_labels; set_title ""; rm -f "$WATCH_STATE_FILE"' EXIT
+trap 'exit' HUP TERM
+set_title "fzfk"
+rex_set_labels "fzfk"
 
 WATCH_LABEL_ON="󱃾 $LIST_LABEL  (${LIST_MODE}watch: on) "
 WATCH_LABEL_OFF="󱃾 $LIST_LABEL  (${LIST_MODE}watch: off) "

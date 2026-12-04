@@ -1537,8 +1537,13 @@ find "$FZFSLACK_PERSIST_DIR" -type f -mtime +7 -delete 2>/dev/null
 export FZFSLACK_WORKSPACE_URL FZFSLACK_XOXC FZFSLACK_XOXD FZFSLACK_API_BASE
 export FZFSLACK_CACHE_DIR FZFSLACK_PERSIST_DIR FZFSLACK_TEAM
 export FZFSLACK_REFRESH_INTERVAL FZFSLACK_HISTORY_LIMIT FZFSLACK_PREVIEW_LIMIT FZFSLACK_SEARCH_COUNT
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
 export FZFSLACK_PREVIEW_TTL
-trap 'rm -rf "$FZFSLACK_CACHE_DIR" 2>/dev/null' EXIT
+trap 'rex_restore_labels; set_title ""; rm -rf "$FZFSLACK_CACHE_DIR" 2>/dev/null' EXIT
+trap 'exit' HUP TERM
+set_title "fzfslack"
+rex_set_labels "fzfslack"
 
 # ---------- Runners ----------
 

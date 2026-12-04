@@ -156,16 +156,27 @@ refresh() {
   done
 }
 
+source "$(dirname "$SCRIPT")/../lib/rex-title.sh"
+
 # Run fzf for a view with a background refresh. All arguments are passed to
 # fzf.
 run_fzf() {
-  local view="$1" interval="$2" socket pid
+  local view="$1" interval="$2" socket pid title
   shift 2
+  case "$view" in
+    git-status) title="Git Status" ;;
+    git-commits) title="Git Commits" ;;
+    pr) title="Pull Request" ;;
+    *) title="$view" ;;
+  esac
   mkdir -p "$REX_SIDEBAR_CACHE"
   socket="$REX_SIDEBAR_CACHE/$view-$$.sock"
   refresh "$socket" "$interval" "$view" &
   pid=$!
-  trap 'kill "$pid" 2>/dev/null; rm -f "$socket"' EXIT
+  trap 'kill "$pid" 2>/dev/null; rm -f "$socket"; rex_restore_labels; set_title ""' EXIT
+  trap 'exit' HUP TERM
+  set_title "$title"
+  rex_set_labels "$title"
   "$SCRIPT" __list "$view" | fzf --listen "$socket" "$@"
 }
 
@@ -1121,9 +1132,11 @@ run_inbox() {
   # Errors of the background refresh would be written over the fzf screen.
   inbox_refresh "$socket" 2>/dev/null &
   pid=$!
-  trap 'kill "$pid" 2>/dev/null; rm -f "$socket" "$REX_SIDEBAR_INBOX_FILTER_FILE"' EXIT
+  trap 'kill "$pid" 2>/dev/null; rm -f "$socket" "$REX_SIDEBAR_INBOX_FILTER_FILE"; rex_restore_labels; set_title ""' EXIT
   # Rex closes the pane with SIGHUP, which skips the EXIT trap otherwise.
   trap 'exit' HUP TERM
+  set_title "Inbox"
+  rex_set_labels "Inbox"
 
   local filter_binds=() i source
   local sources=(all "${REX_SIDEBAR_INBOX_SOURCES[@]}")
