@@ -764,6 +764,7 @@ vim.lsp.enable({
   "golangci_lint_ls",
   "gopls",
   "helm_ls",
+  "jsonls",
   "lua_ls",
   "marksman",
   "my_hover_ls",
