@@ -431,6 +431,15 @@ require("catppuccin").setup({
 
 vim.cmd.colorscheme("catppuccin-nvim")
 
+-- Toggle between the default Catppuccin theme and the monochrome variant.
+vim.keymap.set("n", "<leader>t", function()
+  if vim.g.colors_name == "catppuccin-mono" then
+    vim.cmd.colorscheme("catppuccin-nvim")
+  else
+    vim.cmd.colorscheme("catppuccin-mono")
+  end
+end)
+
 --------------------------------------------------------------------------------
 -- EXPLORER
 --------------------------------------------------------------------------------

@@ -116,6 +116,12 @@ sh $(pwd)/apps/Neovim/install.sh
 echo "\n- Copy btop Configuration"
 cp -r $(pwd)/.config/btop ~/.config
 
+# bat
+echo "\n- Copy bat Configuration"
+mkdir -p ~/.config/bat
+cp -r $(pwd)/.config/bat ~/.config
+bat cache --build
+
 # Glamour
 echo "\n- Copy Glamour Configuration"
 cp $(pwd)/.config/glamour-catppuccin-macchiato.json ~/.config/glamour-catppuccin-macchiato.json

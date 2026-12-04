@@ -6,12 +6,32 @@ local state = {
   job = nil,
 }
 
--- Catppuccin Macchiato colors for fzf, so it matches the terminal window.
-local FZF_COLORS = table.concat({
-  "--color=bg+:#363a4f,bg:#24273a,spinner:#c6a0f6,hl:#ed8796",
-  "fg:#cad3f5,header:#ed8796,info:#c6a0f6,pointer:#c6a0f6",
-  "marker:#f4dbd6,fg+:#cad3f5,prompt:#c6a0f6,hl+:#ed8796,border:#8aadf4,label:#6e738d",
-}, ",")
+-- Catppuccin colors for fzf, so it matches the active Neovim colorscheme.
+local FZF_COLORS = {
+  macchiato = table.concat({
+    "--color=bg+:#363a4f,bg:#24273a,spinner:#c6a0f6,hl:#ed8796",
+    "fg:#cad3f5,header:#ed8796,info:#c6a0f6,pointer:#c6a0f6",
+    "marker:#f4dbd6,fg+:#cad3f5,prompt:#c6a0f6,hl+:#ed8796,border:#8aadf4,label:#6e738d",
+  }, ","),
+  mono_dark = table.concat({
+    "--color=bg+:#363a4f,bg:#24273a,spinner:#8aadf4,hl:#8aadf4",
+    "fg:#cad3f5,header:#939ab7,info:#8087a2,pointer:#8aadf4",
+    "marker:#8aadf4,fg+:#cad3f5,prompt:#8aadf4,hl+:#8aadf4,border:#5b6078,label:#8087a2",
+  }, ","),
+  mono_light = table.concat({
+    "--color=bg+:#ccd0da,bg:#eff1f5,spinner:#1e66f5,hl:#1e66f5",
+    "fg:#4c4f69,header:#7c7f93,info:#8c8fa1,pointer:#1e66f5",
+    "marker:#1e66f5,fg+:#4c4f69,prompt:#1e66f5,hl+:#1e66f5,border:#acb0be,label:#8c8fa1",
+  }, ","),
+}
+
+local function fzf_colors()
+  if vim.g.colors_name == "catppuccin-mono" then
+    return vim.o.background == "light" and FZF_COLORS.mono_light
+      or FZF_COLORS.mono_dark
+  end
+  return FZF_COLORS.macchiato
+end
 
 -- Preview command for the file pickers. "{}" is the selected line, i.e. the
 -- file path. Directories are previewed with a listing instead of "bat" (which
@@ -125,7 +145,7 @@ local function build_command(opts)
     "--info=right",
     "--bind=ctrl-d:half-page-down",
     "--bind=ctrl-u:half-page-up",
-    FZF_COLORS,
+    fzf_colors(),
   }
   if not opts.no_multi then
     parts[#parts + 1] = "--multi"
@@ -199,10 +219,15 @@ local function run_fzf(opts)
     vim.fn.shellescape(tmpfile)
   )
 
+  local env = vim.g.colors_name == "catppuccin-mono"
+      and { BAT_THEME = "catppuccin-mono" }
+    or nil
+
   local job
   job = vim.fn.jobstart(full_cmd, {
     term = true,
     cwd = opts.cwd,
+    env = env,
     on_exit = function(_, code, _)
       vim.schedule(function()
         teardown_fzf_window(buf, win)
