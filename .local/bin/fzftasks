@@ -1092,6 +1092,13 @@ cmd_preview_toggle() {
   fi
 }
 
+# Print the fzf actions for the periodic refresh. Skipped while the transcript
+# preview is shown so scrolling through the conversation is not reset.
+cmd_refresh() {
+  [[ "${FZF_PREVIEW_LABEL:-}" == *Transcript* ]] && return 0
+  printf 'reload-sync(%s __list)+refresh-preview' "$SCRIPT"
+}
+
 cmd_preview() {
   local key mode=summary sid session msg details workspace repo
   if [[ "$1" == --transcript ]]; then
@@ -1101,22 +1108,13 @@ cmd_preview() {
   key="$1"
   [[ -n "$key" ]] || exit 0
   init
-  sid="$(session_id "$key")"
-  session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" 2>/dev/null | sort | tail -n 1)"
 
   if [[ "$mode" == transcript ]]; then
+    sid="$(session_id "$key")"
+    session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" 2>/dev/null | sort | tail -n 1)"
     [[ -n "$session" ]] && msg="$(transcript "$session")"
     printf '%s\n' "${msg:-No session yet.}" | md_render
     return
-  fi
-
-  if [[ -n "$session" ]]; then
-    msg="$(jq -rs '
-      [ .[]
-        | select(.type == "message" and .message.role == "assistant")
-        | [ .message.content[]? | select(.type == "text") | .text ] | join("\n")
-        | select(length > 0) ]
-      | last // empty' "$session" 2>/dev/null)"
   fi
 
   {
@@ -1131,7 +1129,6 @@ cmd_preview() {
     else
       printf -- '- **Workspace:**\n\n'
     fi
-    [[ -n "$msg" ]] && printf '# Agent\n\n%s\n\n' "$msg"
     details="$(item_field "$key" details)"
     [[ -n "$details" ]] && printf '# Description\n\n%s\n' "$details"
   } | md_render
@@ -1579,7 +1576,7 @@ cmd_pick() {
     --bind "shift-tab:toggle+up" \
     --bind "alt-s:transform($SCRIPT __preview-toggle)" \
     --bind "ctrl-r:reload-sync($SCRIPT __list)+refresh-preview" \
-    --bind "every($FZFTASKS_REFRESH_INTERVAL):reload-sync($SCRIPT __list)+refresh-preview" \
+    --bind "every($FZFTASKS_REFRESH_INTERVAL):transform($SCRIPT __refresh)" \
     --bind "enter:execute($SCRIPT start {1})+reload-sync($SCRIPT __list)" \
     --bind "alt-v:execute($SCRIPT __action view {1})" \
     --bind "alt-d:execute-silent($SCRIPT done {+1})+deselect-all+reload-sync($SCRIPT __list)" \
@@ -1630,6 +1627,7 @@ case "${1:-}" in
     cmd_preview "$@"
     ;;
   __preview-toggle) cmd_preview_toggle ;;
+  __refresh) cmd_refresh ;;
   __run)
     shift
     cmd_run "$@"
