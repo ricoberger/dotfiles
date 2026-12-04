@@ -318,6 +318,10 @@ rex.action({
   category = "Pane",
   args = { command = "array", cwd = "string?" },
   run = function(_, args)
+    local argv = { "env", "REX_FLOAT=1" }
+    for _, arg in ipairs(args.command) do
+      argv[#argv + 1] = arg
+    end
     local layer, err = rex.session.new_layer({
       bounds = { 0.1, 0.1, 0.8, 0.8 },
       focus = true,
@@ -325,7 +329,7 @@ rex.action({
         flavor = shell,
         options = {
           shell = "none",
-          command = zsh_command(args.cwd or os.getenv("HOME"), args.command),
+          command = zsh_command(args.cwd or os.getenv("HOME"), argv),
         },
       }),
     })

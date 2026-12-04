@@ -29,7 +29,7 @@ rex_set_labels() {
       "$(jq -nc --arg b "$REX_BLOCK" --arg l "$label" '{block_id: $b, label: $l}')" >/dev/null 2>&1 || true
   fi
 
-  if [[ -n "$win_id" ]]; then
+  if [[ -z "${REX_FLOAT:-}" && -n "$win_id" ]]; then
     win_label="$("$rex" window ls -s "$REX_BLOCK" --json 2>/dev/null |
       jq -r --arg w "$win_id" '.windows[]? | select(.window_id == $w) | .label // empty')"
     if [[ "$win_label" =~ ^Window\ [0-9a-f]+$ ]]; then
