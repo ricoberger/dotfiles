@@ -765,19 +765,21 @@ open_rex() {
   fi
 }
 
-# Build the Rex session / Ghostty tab title for an item.
+# Build the Rex session / Ghostty tab title for an item, capped at 128
+# characters to satisfy Rex's session label limit.
 item_tab_title() {
-  local key="$1" title="$2" repo="$3"
+  local key="$1" title="$2" repo="$3" label
   if [[ "$(kind_of "$key")" == pr ]]; then
     parse_pr_key "$key"
-    printf '%s#%s: %s' "$PR_REPO" "$PR_NUMBER" "$title"
+    label="$PR_REPO#$PR_NUMBER: $title"
   elif [[ "$(kind_of "$key")" == jira ]]; then
-    printf '%s: %s' "${key#jira:}" "$title"
+    label="${key#jira:}: $title"
   elif [[ -n "$repo" ]]; then
-    printf '%s: %s' "$repo" "$title"
+    label="$repo: $title"
   else
-    printf '%s' "$title"
+    label="$title"
   fi
+  printf '%s' "${label:0:128}"
 }
 
 # If KEY has an active interactive run in Rex (not a background run), switch to
