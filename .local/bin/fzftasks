@@ -609,7 +609,10 @@ cmd_start() {
   state="$(item_field "$key" state)"
 
   case "$state" in
-    running) fail "$key is already running" ;;
+    running)
+      select_rex_session "$key" && return 0
+      fail "$key is already running"
+      ;;
     waiting | done)
       cmd_open "$key"
       return
@@ -749,6 +752,44 @@ open_rex() {
   fi
 }
 
+# Build the Rex session / Ghostty tab title for an item.
+item_tab_title() {
+  local key="$1" title="$2" repo="$3"
+  if [[ "$(kind_of "$key")" == pr ]]; then
+    parse_pr_key "$key"
+    printf '%s#%s: %s' "$PR_REPO" "$PR_NUMBER" "$title"
+  elif [[ "$(kind_of "$key")" == jira ]]; then
+    printf '%s: %s' "${key#jira:}" "$title"
+  elif [[ -n "$repo" ]]; then
+    printf '%s: %s' "$repo" "$title"
+  else
+    printf '%s' "$title"
+  fi
+}
+
+# If KEY has an active interactive run in Rex (not a background run), switch to
+# its Rex session and return 0. Returns 1 when not in Rex, when the run is in
+# the background (no controlling terminal), or when no matching session exists.
+select_rex_session() {
+  local key="$1" pid tty label session
+  in_rex || return 1
+  pid="$(item_field "$key" pid)"
+  [[ -n "$pid" ]] || return 1
+  tty="$(ps -o tty= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+  [[ -n "$tty" && "$tty" != "??" ]] || return 1
+
+  label="$(item_tab_title "$key" "$(item_field "$key" title)" "$(item_field "$key" repo)")"
+  session="$(rex ls --json 2>/dev/null | jq -r --arg label "$label" '[.sessions[]? | select(.label == $label)][-1].session_id // empty')"
+  [[ -n "$session" ]] || return 1
+
+  if ! rex do session.select session_id="$session" >/dev/null 2>&1; then
+    echo "Found the Rex session \"$label\", but could not switch to it"
+    echo "(turn on \"Remote Control\" in the Rex settings under \"Server > Client Info\")"
+    pause
+  fi
+  return 0
+}
+
 # Open the item's layout: for items with a repository (pull requests and other
 # items with a selected repository) nvim showing the diff against the base
 # branch and a split with an interactive pi; otherwise only pi. In Rex the
@@ -765,7 +806,10 @@ cmd_open() {
   reset_stale "$key"
   state="$(item_field "$key" state)"
   [[ -n "$state" ]] || fail "Unknown item: $key"
-  [[ "$state" == running ]] && fail "$key is already running"
+  if [[ "$state" == running ]]; then
+    select_rex_session "$key" && return 0
+    fail "$key is already running"
+  fi
 
   prepare_workspace "$key" || fail "Failed to prepare the workspace for $key"
   [[ -n "$WARN" ]] && pause
@@ -779,16 +823,7 @@ cmd_open() {
     run_cmd="$(printf '%q ' "$SCRIPT" __run "$key" --message-file "$prompt_file")"
   fi
 
-  if [[ "$(kind_of "$key")" == pr ]]; then
-    parse_pr_key "$key"
-    tab_title="$PR_REPO#$PR_NUMBER: $title"
-  elif [[ "$(kind_of "$key")" == jira ]]; then
-    tab_title="${key#jira:}: $title"
-  elif [[ -n "$repo" ]]; then
-    tab_title="$repo: $title"
-  else
-    tab_title="$title"
-  fi
+  tab_title="$(item_tab_title "$key" "$title" "$repo")"
 
   if [[ -z "$repo" ]]; then
     if in_rex; then
