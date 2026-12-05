@@ -365,3 +365,70 @@ func TestSyncConcurrentSameSecondConvergence(t *testing.T) {
 		t.Fatalf("hosts diverged after tie sync: hub=%+v spoke=%+v", hubItems[0], spokeItems[0])
 	}
 }
+
+func TestTombstoneCleanupDoesNotRepeat(t *testing.T) {
+	hubDir := t.TempDir()
+	spokeDir := t.TempDir()
+
+	srv, err := NewServer(hubDir, "ricos-mac-mini", "tok")
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ws := filepath.Join(spokeDir, "workspaces", "adhoc.del")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	// Hub has a tombstoned spoke item that still carries the old workspace path.
+	if err := srv.upsertItems([]Item{{
+		Key: "adhoc:del", Title: "Deleted", Workspace: strPtr(ws), State: "done",
+		UpdatedAt: 700, Host: strPtr("ricos-mbp"), DeletedAt: intPtr(700), Rev: 2,
+	}}, "ricos-mac-mini"); err != nil {
+		t.Fatalf("seed hub: %v", err)
+	}
+
+	fzftasksPath := filepath.Join("..", "..", ".local", "bin", "fzftasks")
+	runSpoke := func() {
+		t.Helper()
+		cmd := exec.Command(fzftasksPath, "__sync")
+		cmd.Env = append(os.Environ(),
+			"FZFTASKS_STATE_DIR="+spokeDir,
+			"FZFTASKS_HOST=ricos-mbp",
+			"FZFTASKS_SYNC_URL="+ts.URL,
+			"FZFTASKS_SYNC_TOKEN=tok",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fzftasks __sync: %v: %s", err, out)
+		}
+	}
+
+	// First sync pulls tombstone, removes ws, and bumps rev with workspace=NULL.
+	runSpoke()
+	if _, err := os.Stat(ws); !os.IsNotExist(err) {
+		t.Fatalf("expected workspace to be removed on first sync")
+	}
+	// Second sync publishes workspace=NULL (rev 3) to Hub; third sync must keep it NULL.
+	runSpoke()
+	runSpoke()
+
+	hubItems, err := srv.listItems()
+	if err != nil {
+		t.Fatalf("hub listItems: %v", err)
+	}
+	if len(hubItems) != 1 || hubItems[0].Workspace != nil {
+		t.Fatalf("expected hub workspace to be NULL after cleanup sync, got %+v", hubItems)
+	}
+	spokeSrv, err := NewServer(spokeDir, "ricos-mbp", "tok")
+	if err != nil {
+		t.Fatalf("spoke NewServer: %v", err)
+	}
+	spokeItems, err := spokeSrv.listItems()
+	if err != nil {
+		t.Fatalf("spoke listItems: %v", err)
+	}
+	if len(spokeItems) != 1 || spokeItems[0].Workspace != nil {
+		t.Fatalf("expected spoke workspace to stay NULL, got %+v", spokeItems)
+	}
+}

@@ -158,22 +158,20 @@ CREATE TABLE IF NOT EXISTS items (
   updated_at INTEGER NOT NULL
 );
 SQL
-  # Databases created before the repo column existed. Fails (ignored) when the
-  # column is already there.
-  sql "ALTER TABLE items ADD COLUMN repo TEXT;" >/dev/null 2>&1 || true
-  # 1 when the workspace is an existing directory chosen by the user ("new
-  # --cwd"), which is never prepared or removed by fzftasks. Added later, see
-  # the repo column.
-  sql "ALTER TABLE items ADD COLUMN external_workspace INTEGER;" >/dev/null 2>&1 || true
-  # Execution host that owns the item's workspace and pi session, and soft-delete
-  # tombstone timestamp for multi-host sync.
-  if sql "ALTER TABLE items ADD COLUMN host TEXT;" >/dev/null 2>&1; then
-    # One-time backfill for pre-existing local tasks that already have a
-    # workspace, PID, or non-todo state; leave unstarted todo items unassigned.
-    sql "UPDATE items SET host = $(q "$FZFTASKS_HOST") WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');" >/dev/null 2>&1 || true
+  local cols migrate=""
+  cols="$(sql "SELECT name FROM pragma_table_info('items');")" || die "cannot inspect $DB"
+  grep -qx "repo" <<<"$cols" || migrate+="ALTER TABLE items ADD COLUMN repo TEXT;"$'\n'
+  grep -qx "external_workspace" <<<"$cols" || migrate+="ALTER TABLE items ADD COLUMN external_workspace INTEGER;"$'\n'
+  if ! grep -qx "host" <<<"$cols"; then
+    migrate+="ALTER TABLE items ADD COLUMN host TEXT;"$'\n'
+    migrate+="UPDATE items SET host = $(q "$FZFTASKS_HOST") WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');"$'\n'
   fi
-  sql "ALTER TABLE items ADD COLUMN deleted_at INTEGER;" >/dev/null 2>&1 || true
-  sql "ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;" >/dev/null 2>&1 || true
+  grep -qx "deleted_at" <<<"$cols" || migrate+="ALTER TABLE items ADD COLUMN deleted_at INTEGER;"$'\n'
+  grep -qx "rev" <<<"$cols" || migrate+="ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;"$'\n'
+  if [[ -n "$migrate" ]]; then
+    sql >/dev/null <<<"BEGIN IMMEDIATE;
+${migrate}COMMIT;" || die "cannot migrate $DB"
+  fi
 }
 
 item_field() {
@@ -205,7 +203,7 @@ cleanup_deleted_local() {
     find "$SESSIONS" -type f -name "*_${sid}.jsonl" -delete 2>/dev/null || true
     rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid" "$SYNC_PENDING/$sid"
     status_item "$key" clear
-    sql "UPDATE items SET workspace = NULL WHERE key = $(q "$key");" >/dev/null 2>&1 || true
+    sql "UPDATE items SET workspace = NULL, updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");" >/dev/null 2>&1 || true
   done < <(sql "SELECT key FROM items WHERE deleted_at IS NOT NULL AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST") AND workspace IS NOT NULL;")
 }
 

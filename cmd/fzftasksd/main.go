@@ -111,20 +111,47 @@ CREATE TABLE IF NOT EXISTS items (
 	if _, err := s.runSQL(schema, false); err != nil {
 		return err
 	}
-	migrations := []string{
-		"ALTER TABLE items ADD COLUMN repo TEXT;",
-		"ALTER TABLE items ADD COLUMN external_workspace INTEGER;",
-		"ALTER TABLE items ADD COLUMN deleted_at INTEGER;",
-		"ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;",
+	colsOut, err := s.runSQL("PRAGMA table_info(items);", true)
+	if err != nil {
+		return fmt.Errorf("inspect items schema: %w", err)
 	}
-	if _, err := s.runSQL("ALTER TABLE items ADD COLUMN host TEXT;", false); err == nil {
-		_, _ = s.runSQL(fmt.Sprintf(
-			"UPDATE items SET host = %s WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');",
-			sqlRequiredText(s.hubHost),
-		), false)
+	var colRows []struct {
+		Name string `json:"name"`
 	}
-	for _, m := range migrations {
-		_, _ = s.runSQL(m, false)
+	if err := json.Unmarshal(bytes.TrimSpace(colsOut), &colRows); err != nil {
+		return fmt.Errorf("decode table_info: %w", err)
+	}
+	hasCol := make(map[string]bool, len(colRows))
+	for _, c := range colRows {
+		hasCol[c.Name] = true
+	}
+	var stmts []string
+	if !hasCol["repo"] {
+		stmts = append(stmts, "ALTER TABLE items ADD COLUMN repo TEXT;")
+	}
+	if !hasCol["external_workspace"] {
+		stmts = append(stmts, "ALTER TABLE items ADD COLUMN external_workspace INTEGER;")
+	}
+	if !hasCol["host"] {
+		stmts = append(stmts,
+			"ALTER TABLE items ADD COLUMN host TEXT;",
+			fmt.Sprintf(
+				"UPDATE items SET host = %s WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');",
+				sqlRequiredText(s.hubHost),
+			),
+		)
+	}
+	if !hasCol["deleted_at"] {
+		stmts = append(stmts, "ALTER TABLE items ADD COLUMN deleted_at INTEGER;")
+	}
+	if !hasCol["rev"] {
+		stmts = append(stmts, "ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;")
+	}
+	if len(stmts) > 0 {
+		tx := "BEGIN IMMEDIATE;\n" + strings.Join(stmts, "\n") + "\nCOMMIT;\n"
+		if _, err := s.runSQL(tx, false); err != nil {
+			return fmt.Errorf("migrate items schema: %w", err)
+		}
 	}
 	return nil
 }
