@@ -153,6 +153,17 @@ cp $(pwd)/.config/copilot/lsp-config.json ~/.copilot/lsp-config.json
 echo "\n- Copy Binaries"
 cp -r $(pwd)/.local/bin ~/.local
 cp -r $(pwd)/.local/lib ~/.local
+if [ "$(scutil --get LocalHostName 2>/dev/null)" = "ricos-mac-mini" ]; then
+  if command -v go >/dev/null 2>&1; then
+    echo "\n- Install fzftasksd"
+    (cd "$(pwd)/cmd/fzftasksd" && GOBIN="$HOME/.local/bin" go install .)
+  fi
+  echo "\n- Install fzftasksd LaunchAgent"
+  mkdir -p ~/Library/LaunchAgents
+  cp "$(pwd)/cmd/fzftasksd/com.ricoberger.fzftasksd.plist" ~/Library/LaunchAgents/
+  launchctl unload ~/Library/LaunchAgents/com.ricoberger.fzftasksd.plist 2>/dev/null || true
+  launchctl load -w ~/Library/LaunchAgents/com.ricoberger.fzftasksd.plist
+fi
 
 echo "\n- Copy fzftasks Configuration"
 mkdir -p ~/.config

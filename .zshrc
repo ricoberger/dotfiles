@@ -52,13 +52,17 @@ fi
 # # the GitHub mobile application
 # export GITHUB_NOTIFICATIONS_TOKEN=
 #
+# # Configuration for `fzftasks` and `fzftasksd`
+# export FZFTASKS_SYNC_URL=
+# export FZFTASKS_SYNC_TOKEN=
+#
 # # A list of Grafana instances and their authentication tokens, used by variour
 # # skills, must look like this:
 # # {"<instance-name>":{"url":"<grafana-url>","auth":{"tokenCommand":"<command-to-get-token>"}}}
 # export GRAFANA_INSTANCES=
 #
 # # Configuration for `fzfalertmanager`
-# export FZFALERTMANAGER_CONFIG="$(cat <<'EOF'
+# export FZFALERTMANAGER_CONFIG=
 #
 # # Address and tokens for the `fzfslack` command, which is used to interact with
 # # Slack via fzf
