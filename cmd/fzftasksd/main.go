@@ -23,7 +23,10 @@ import (
 	"time"
 )
 
-const maxSessionBytes = 32 << 20 // 32 MiB
+const (
+	maxSessionBytes    = 32 << 20 // 32 MiB
+	tombstoneRetention = 30 * 24 * time.Hour
+)
 
 var validSID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -273,6 +276,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) pruneTombstones(nowUnix int64) error {
+	cutoff := nowUnix - int64(tombstoneRetention/time.Second)
+	_, err := s.runSQL(fmt.Sprintf(
+		"DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at < %d;",
+		cutoff,
+	), false)
+	return err
+}
+
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -297,6 +309,10 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.upsertItems(valid, req.Host); err != nil {
 		http.Error(w, "write db: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := s.pruneTombstones(time.Now().Unix()); err != nil {
+		http.Error(w, "prune tombstones: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 

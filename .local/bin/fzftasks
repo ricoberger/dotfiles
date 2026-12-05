@@ -265,7 +265,20 @@ sync_hub() {
   }
   rm -f "$items_file" "$payload_file" "$resp_file" "$merge_file"
   cleanup_deleted_local
+  prune_tombstones
   flush_pending_sessions
+}
+
+# Remove tombstones older than 30 days and any orphaned local_cleanups entries.
+# Called after cleanup_deleted_local so local workspaces are removed first.
+prune_tombstones() {
+  local cutoff=$(($(now) - 30 * 86400))
+  sql >/dev/null <<SQL 2>/dev/null || true
+BEGIN IMMEDIATE;
+DELETE FROM items WHERE deleted_at IS NOT NULL AND deleted_at < $cutoff;
+DELETE FROM local_cleanups WHERE key NOT IN (SELECT key FROM items);
+COMMIT;
+SQL
 }
 
 # Upload the local pi session transcript for SID to the Hub, keeping a pending
@@ -1590,7 +1603,7 @@ delete_item() {
 
   if [[ -n "$FZFTASKS_SYNC_URL" ]]; then
     ts="$(now)"
-    sql "UPDATE items SET deleted_at = $ts, updated_at = $ts, rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");"
+    sql "UPDATE items SET details = NULL, deleted_at = $ts, updated_at = $ts, rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");"
     sync_delete_session "$key"
     sync_hub >/dev/null 2>&1 || true
   else

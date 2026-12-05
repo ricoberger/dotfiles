@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func strPtr(s string) *string { return &s }
@@ -111,6 +112,7 @@ func TestSyncMergeAndAuth(t *testing.T) {
 	}
 
 	// Deletion tombstone with equal or newer updated_at propagates.
+	recentTS := time.Now().Unix()
 	delReq := SyncRequest{
 		Host: "ricos-mbp",
 		Items: []Item{
@@ -118,9 +120,9 @@ func TestSyncMergeAndAuth(t *testing.T) {
 				Key:       "adhoc:1-test",
 				Title:     "Spoke task",
 				State:     "done",
-				UpdatedAt: 150,
+				UpdatedAt: recentTS,
 				Host:      strPtr("ricos-mbp"),
-				DeletedAt: intPtr(150),
+				DeletedAt: intPtr(recentTS),
 			},
 		},
 	}
@@ -381,10 +383,11 @@ func TestTombstoneCleanupDoesNotRepeat(t *testing.T) {
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatalf("mkdir ws: %v", err)
 	}
+	recentDel := time.Now().Unix()
 	// Hub has a tombstoned spoke item that still carries the old workspace path.
 	if err := srv.upsertItems([]Item{{
 		Key: "adhoc:del", Title: "Deleted", Workspace: strPtr(ws), State: "done",
-		UpdatedAt: 700, Host: strPtr("ricos-mbp"), DeletedAt: intPtr(700), Rev: 2,
+		UpdatedAt: recentDel, Host: strPtr("ricos-mbp"), DeletedAt: intPtr(recentDel), Rev: 2,
 	}}, "ricos-mac-mini"); err != nil {
 		t.Fatalf("seed hub: %v", err)
 	}
@@ -489,5 +492,45 @@ END;
 		if line == "host" {
 			t.Fatalf("host column should have been rolled back on migration failure")
 		}
+	}
+}
+
+func TestPruneOldTombstones(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := NewServer(dir, "ricos-mac-mini", "tok")
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	now := time.Now().Unix()
+	old := now - 31*86400
+	recent := now - 5*86400
+
+	if err := srv.upsertItems([]Item{
+		{Key: "adhoc:old-del", Title: "Old", State: "done", UpdatedAt: old, DeletedAt: intPtr(old), Rev: 2},
+		{Key: "adhoc:recent-del", Title: "Recent", State: "done", UpdatedAt: recent, DeletedAt: intPtr(recent), Rev: 2},
+		{Key: "adhoc:live", Title: "Live", State: "waiting", UpdatedAt: old, Rev: 1},
+	}, "ricos-mac-mini"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := srv.pruneTombstones(now); err != nil {
+		t.Fatalf("pruneTombstones: %v", err)
+	}
+
+	items, err := srv.listItems()
+	if err != nil {
+		t.Fatalf("listItems: %v", err)
+	}
+	byKey := map[string]Item{}
+	for _, it := range items {
+		byKey[it.Key] = it
+	}
+	if _, exists := byKey["adhoc:old-del"]; exists {
+		t.Fatalf("expected 31-day-old tombstone to be pruned")
+	}
+	if _, exists := byKey["adhoc:recent-del"]; !exists {
+		t.Fatalf("expected 5-day-old tombstone to be kept")
+	}
+	if _, exists := byKey["adhoc:live"]; !exists {
+		t.Fatalf("expected live item to be kept")
 	}
 }
