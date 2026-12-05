@@ -2,7 +2,7 @@
 
 add_newline = false
 
-format = "[█](surface0)$os$username[](bg:blue fg:surface0)$directory[](fg:blue bg:green)$git_branch$git_status[](fg:green) "
+format = "[█](surface0)$os$hostname[](bg:blue fg:surface0)$directory[](fg:blue bg:green)$git_branch$git_status[](fg:green) "
 right_format = "[](fg:surface0)$status[](bg:surface0 fg:text)$kubernetes[](bg:surface0 fg:text)$time"
 
 palette = 'catppuccin_macchiato'
@@ -59,6 +59,12 @@ CentOS = ""
 Debian = "󰣚"
 Redhat = "󱄛"
 RedHatEnterprise = "󱄛"
+
+[hostname]
+ssh_only = false
+style = "bg:surface0 fg:text"
+format = '[ $hostname ]($style)'
+disabled = false
 
 [username]
 show_always = true
