@@ -428,7 +428,7 @@ func main() {
 	flag.Parse()
 
 	if *token == "" {
-		log.Println("warning: FZFTASKS_SYNC_TOKEN is empty; running without authentication")
+		log.Fatal("FZFTASKS_SYNC_TOKEN is required")
 	}
 
 	srv, err := NewServer(*stateDir, *host, *token)

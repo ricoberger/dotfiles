@@ -195,7 +195,7 @@ cleanup_deleted_local() {
     rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid"
     status_item "$key" clear
     sql "UPDATE items SET workspace = NULL WHERE key = $(q "$key");" >/dev/null 2>&1 || true
-  done < <(sql "SELECT key FROM items WHERE deleted_at IS NOT NULL AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST") AND (workspace IS NOT NULL OR key != '');")
+  done < <(sql "SELECT key FROM items WHERE deleted_at IS NOT NULL AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST") AND workspace IS NOT NULL;")
 }
 
 # Exchange all items with the fzftasksd Hub and merge into local SQLite.
@@ -740,7 +740,9 @@ choose_host() {
   status="$(printf '%s' "$sel" | cut -f2)"
   [[ -n "$chosen" ]] || return 1
   if [[ "$status" != "reachable" ]]; then
-    fail "Host $chosen is not reachable ($status)"
+    echo "Host $chosen is not reachable ($status)" >&2
+    pause
+    return 1
   fi
   printf '%s' "$chosen"
 }
@@ -1449,7 +1451,11 @@ cmd_preview() {
       sync_pull_session "$key"
     fi
     sid="$(session_id "$key")"
-    session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" 2>/dev/null | sort | tail -n 1)"
+    if is_local_host "$host"; then
+      session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" ! -name "mirror_*" 2>/dev/null | sort | tail -n 1)"
+    else
+      session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" 2>/dev/null | sort | tail -n 1)"
+    fi
     [[ -n "$session" ]] && msg="$(transcript "$session")"
     printf '%s\n' "${msg:-No session yet.}" | md_render
     return
