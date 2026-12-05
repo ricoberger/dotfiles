@@ -1368,10 +1368,17 @@ cmd_remote_reply() {
 # interactive pi is started on the item's session, with --message-file sending
 # the file's content as the first message (a foreground run).
 cmd_run() {
-  local key="$1" prompt_file="" message_file="" message=() prev workspace sid rc errf="" new
-  [[ "$2" == "--prompt-file" ]] && prompt_file="$3"
-  if [[ "$2" == "--message-file" ]]; then
-    message_file="$3"
+  local key="" prompt_file="" message_file="" message=() prev workspace sid rc errf="" new key_hex
+  if [[ "$1" == "--key-hex" ]]; then
+    key="$(printf '%s' "$2" | xxd -r -p 2>/dev/null)"
+    shift 2
+  else
+    key="$1"
+    shift
+  fi
+  [[ "$1" == "--prompt-file" ]] && prompt_file="$2"
+  if [[ "$1" == "--message-file" ]]; then
+    message_file="$2"
     [[ -f "$message_file" ]] && message=(-- "$(cat "$message_file")")
     rm -f "$message_file"
   fi
@@ -1400,6 +1407,10 @@ cmd_run() {
     "$FZFTASKS_PI" "${args[@]}" -p <"$prompt_file" >/dev/null 2>"$errf"
     rc=$?
   else
+    key_hex="$(printf '%s' "$key" | xxd -p -c 1000 | tr -d '\n')"
+    rex_resume_set --cwd "$workspace" "fzftasks" "__run" "--key-hex" "$key_hex"
+    trap 'REX_RESUME_SIGNALED=1; exit' HUP TERM
+    trap 'rex_resume_clear' EXIT
     "$FZFTASKS_PI" "${args[@]}" "${message[@]}"
     rc=$?
   fi
@@ -1997,8 +2008,9 @@ cmd_pick() {
   status_report "state=idle:app=fzftasks"
   set_title "fzftasks"
   rex_set_labels "fzftasks"
-  trap 'rex_restore_labels; set_title ""; status_report "state=clear"' EXIT
-  trap 'exit' HUP TERM
+  rex_resume_set "fzftasks"
+  trap 'rex_resume_clear; rex_restore_labels; set_title ""; status_report "state=clear"' EXIT
+  trap 'REX_RESUME_SIGNALED=1; exit' HUP TERM
   "$SCRIPT" __list | fzf \
     --ansi \
     --delimiter $'\t' \

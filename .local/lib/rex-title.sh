@@ -55,3 +55,48 @@ rex_restore_labels() {
     REX_RENAMED_WINDOW=""
   fi
 }
+
+# Program Resume Protocol (OSC 7577, see
+# https://www.superlogical.com/rex/docs/build/program-resume). Captures and
+# unsets OSC7577_TOKEN so child processes do not overwrite our resume record.
+# Callers must set REX_RESUME_SIGNALED=1 on SIGHUP/SIGTERM so rex_resume_clear
+# does not clear the record when the terminal itself restarts.
+REX_RESUME_TOKEN=""
+REX_RESUME_SIGNALED=0
+
+_rex_resume_emit() {
+  local body="$1" mac
+  [[ -n "$REX_RESUME_TOKEN" ]] || return 0
+  (exec >/dev/tty) 2>/dev/null || return 0
+  mac="$(printf '%s:%s' "$body" "$REX_RESUME_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)"
+  [[ "${#mac}" == 64 ]] || return 0
+  printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac" >/dev/tty
+}
+
+rex_resume_set() {
+  local cwd="" argv_b64="" a enc body
+  if [[ -z "$REX_RESUME_TOKEN" && -n "${OSC7577_TOKEN:-}" ]]; then
+    REX_RESUME_TOKEN="$OSC7577_TOKEN"
+    unset OSC7577_TOKEN
+  fi
+  [[ -n "$REX_RESUME_TOKEN" ]] || return 0
+  if [[ "$1" == "--cwd" ]]; then
+    cwd="$2"
+    shift 2
+  fi
+  [[ $# -gt 0 ]] || return 0
+  for a in "$@"; do
+    enc="$(printf '%s' "$a" | base64 | tr -d '\n')"
+    argv_b64+="${argv_b64:+,}$enc"
+  done
+  body="pid=$$:time=$(date +%s):argv=$argv_b64"
+  if [[ -n "$cwd" && "$cwd" == /* ]]; then
+    body+=":cwd=$(printf '%s' "$cwd" | base64 | tr -d '\n')"
+  fi
+  _rex_resume_emit "$body"
+}
+
+rex_resume_clear() {
+  [[ "$REX_RESUME_SIGNALED" == 0 && -n "$REX_RESUME_TOKEN" ]] || return 0
+  _rex_resume_emit "pid=$$:time=$(date +%s):clear=1"
+}

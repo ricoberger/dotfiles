@@ -816,3 +816,23 @@ rex.bind("cmd+g", "sidebar_toggle", { kind = "git" })
 rex.bind("cmd+i", "sidebar_toggle", { kind = "inbox" })
 rex.bind("cmd+f", "scrollback_open")
 rex.bind("cmd+,", "client.settings")
+
+--------------------------------------------------------------------------------
+-- RESUME RULES
+--------------------------------------------------------------------------------
+
+-- Trust Program Resume Protocol (OSC 7577) reports from fzftasks and
+-- rex-sidebar so long-lived task, inbox, and sidebar panes come back after a
+-- Rex restart or reboot.
+rex.set("resume.trust.fzftasks", {
+  command = { "fzftasks" },
+})
+rex.set("resume.trust.fzftasks_run", {
+  command = { "fzftasks", "__run", "--key-hex", rex.match.id },
+})
+rex.set("resume.trust.rex_sidebar", {
+  command = {
+    "rex-sidebar",
+    { "inbox", "git-status", "git-commits", "pr" },
+  },
+})
