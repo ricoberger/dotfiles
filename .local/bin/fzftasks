@@ -85,6 +85,7 @@ WORKSPACES="$FZFTASKS_STATE_DIR/workspaces"
 # picker on its next reload.
 NOTIFY="$FZFTASKS_STATE_DIR/notify"
 SYNC_ETAGS="$FZFTASKS_STATE_DIR/etags"
+SYNC_PENDING="$FZFTASKS_STATE_DIR/pending-sessions"
 PROMPTS="$FZFTASKS_CONFIG_DIR/prompts"
 
 # Bash 5.2+ expands "&" in the replacement of ${var//pattern/replacement} to the
@@ -111,6 +112,7 @@ die() {
 # of the details (fzfgh pipes the PR into "fzftasks start"). Does nothing
 # without a terminal.
 pause() {
+  [[ -n "${FZFTASKS_NONINTERACTIVE:-}" ]] && return 0
   if (exec </dev/tty) 2>/dev/null; then
     read -n 1 -s -r -p "Press any key to continue..." </dev/tty
     echo
@@ -118,6 +120,10 @@ pause() {
 }
 
 fail() {
+  if [[ -n "${FZFTASKS_NONINTERACTIVE:-}" ]]; then
+    echo "$*" >&2
+    exit 1
+  fi
   echo "$*"
   pause
   exit 0
@@ -138,7 +144,7 @@ q() {
 }
 
 init() {
-  mkdir -p "$FZFTASKS_STATE_DIR" "$SESSIONS" "$WORKSPACES" "$NOTIFY" "$SYNC_ETAGS" || die "cannot create $FZFTASKS_STATE_DIR"
+  mkdir -p "$FZFTASKS_STATE_DIR" "$SESSIONS" "$WORKSPACES" "$NOTIFY" "$SYNC_ETAGS" "$SYNC_PENDING" || die "cannot create $FZFTASKS_STATE_DIR"
   sql >/dev/null <<'SQL' || die "cannot initialize $DB"
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS items (
@@ -163,6 +169,10 @@ SQL
   # tombstone timestamp for multi-host sync.
   sql "ALTER TABLE items ADD COLUMN host TEXT;" >/dev/null 2>&1 || true
   sql "ALTER TABLE items ADD COLUMN deleted_at INTEGER;" >/dev/null 2>&1 || true
+  sql "ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;" >/dev/null 2>&1 || true
+  # Backfill host for pre-existing local tasks that already have a workspace,
+  # PID, or non-todo state; leave unstarted todo items unassigned.
+  sql "UPDATE items SET host = $(q "$FZFTASKS_HOST") WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');" >/dev/null 2>&1 || true
 }
 
 item_field() {
@@ -192,7 +202,7 @@ cleanup_deleted_local() {
     remove_local_workspace "$key" >/dev/null 2>&1 || true
     sid="$(session_id "$key")"
     find "$SESSIONS" -type f -name "*_${sid}.jsonl" -delete 2>/dev/null || true
-    rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid"
+    rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid" "$SYNC_PENDING/$sid"
     status_item "$key" clear
     sql "UPDATE items SET workspace = NULL WHERE key = $(q "$key");" >/dev/null 2>&1 || true
   done < <(sql "SELECT key FROM items WHERE deleted_at IS NOT NULL AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST") AND workspace IS NOT NULL;")
@@ -202,46 +212,86 @@ cleanup_deleted_local() {
 # No-op when FZFTASKS_SYNC_URL is unset; fails silently when offline.
 sync_hub() {
   [[ -n "$FZFTASKS_SYNC_URL" ]] || return 0
-  local local_json payload resp merge_sql
-  local_json="$(sqlite3 -batch -cmd ".timeout 5000" -json "$DB" \
-    "SELECT key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at FROM items;" 2>/dev/null)"
-  [[ -n "$local_json" ]] || local_json="[]"
-  payload="$(jq -nc --arg host "$FZFTASKS_HOST" --argjson items "$local_json" '{host: $host, items: $items}')" || return 1
-  resp="$(sync_curl -X POST -H "Content-Type: application/json" --data-binary "$payload" "${FZFTASKS_SYNC_URL%/}/v1/sync" 2>/dev/null)" || return 1
+  local items_file payload_file resp_file merge_file
+  items_file="$(mktemp "${TMPDIR:-/tmp}/fzftasks-items.XXXXXX")"
+  payload_file="$(mktemp "${TMPDIR:-/tmp}/fzftasks-payload.XXXXXX")"
+  resp_file="$(mktemp "${TMPDIR:-/tmp}/fzftasks-resp.XXXXXX")"
+  merge_file="$(mktemp "${TMPDIR:-/tmp}/fzftasks-merge.XXXXXX")"
+  sqlite3 -batch -cmd ".timeout 5000" -json "$DB" \
+    "SELECT key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at, rev FROM items;" >"$items_file" 2>/dev/null || {
+    rm -f "$items_file" "$payload_file" "$resp_file" "$merge_file"
+    return 1
+  }
+  [[ -s "$items_file" ]] || printf '[]' >"$items_file"
+  jq -nc --arg host "$FZFTASKS_HOST" --slurpfile items "$items_file" '{host: $host, items: $items[0]}' >"$payload_file" 2>/dev/null || {
+    rm -f "$items_file" "$payload_file" "$resp_file" "$merge_file"
+    return 1
+  }
+  sync_curl -X POST -H "Content-Type: application/json" --data-binary "@$payload_file" -o "$resp_file" "${FZFTASKS_SYNC_URL%/}/v1/sync" 2>/dev/null || {
+    rm -f "$items_file" "$payload_file" "$resp_file" "$merge_file"
+    return 1
+  }
 
-  merge_sql="$(jq -r --arg local_host "$FZFTASKS_HOST" '
+  jq -r --arg local_host "$FZFTASKS_HOST" '
     def sq: if . == null then "NULL" else "'"'"'" + (tostring | gsub("'"'"'"; "'"''"'")) + "'"'"'" end;
     def iq: if . == null then "NULL" else (tostring) end;
     "BEGIN IMMEDIATE;",
     (.items[]? |
-      "INSERT INTO items (key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at) VALUES ("
+      "INSERT INTO items (key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at, rev) VALUES ("
       + (.key | sq) + ", " + (.title | sq) + ", " + (.details | sq) + ", " + (.repo | sq) + ", "
       + (.workspace | sq) + ", " + (.state | sq) + ", " + (.pid | iq) + ", " + (.updated_at | iq) + ", "
-      + (.external_workspace | iq) + ", " + (.host | sq) + ", " + (.deleted_at | iq) + ") "
+      + (.external_workspace | iq) + ", " + (.host | sq) + ", " + (.deleted_at | iq) + ", " + ((.rev // 0) | iq) + ") "
       + "ON CONFLICT(key) DO UPDATE SET "
       + "title=excluded.title, details=excluded.details, repo=excluded.repo, "
       + "workspace=excluded.workspace, state=excluded.state, pid=excluded.pid, "
       + "updated_at=excluded.updated_at, external_workspace=excluded.external_workspace, "
-      + "host=excluded.host, deleted_at=excluded.deleted_at "
+      + "host=excluded.host, deleted_at=excluded.deleted_at, rev=excluded.rev "
       + "WHERE NOT (items.state = '\''running'\'' AND COALESCE(items.host, " + ($local_host | sq) + ") = " + ($local_host | sq) + ") "
-      + "AND (excluded.updated_at > items.updated_at OR (excluded.updated_at = items.updated_at AND excluded.deleted_at IS NOT NULL AND items.deleted_at IS NULL));"
+      + "AND (excluded.rev > items.rev OR (excluded.rev = items.rev AND (excluded.updated_at > items.updated_at OR (excluded.updated_at = items.updated_at AND excluded.deleted_at IS NOT NULL AND items.deleted_at IS NULL))));"
     ),
     "COMMIT;"
-  ' <<<"$resp" 2>/dev/null)" || return 1
+  ' "$resp_file" >"$merge_file" 2>/dev/null || {
+    rm -f "$items_file" "$payload_file" "$resp_file" "$merge_file"
+    return 1
+  }
 
-  sql <<<"$merge_sql" >/dev/null 2>&1 || return 1
+  sql <"$merge_file" >/dev/null 2>&1 || {
+    rm -f "$items_file" "$payload_file" "$resp_file" "$merge_file"
+    return 1
+  }
+  rm -f "$items_file" "$payload_file" "$resp_file" "$merge_file"
   cleanup_deleted_local
+  flush_pending_sessions
 }
 
-# Upload the local pi session transcript for KEY to the Hub so other hosts can
-# preview it even when this machine is offline.
-sync_push_session() {
+# Upload the local pi session transcript for SID to the Hub, keeping a pending
+# marker in SYNC_PENDING until the Hub acknowledges it so offline finishes are
+# retried on the next sync.
+sync_push_sid() {
   [[ -n "$FZFTASKS_SYNC_URL" ]] || return 0
-  local sid session
-  sid="$(session_id "$1")"
+  local sid="$1" session
   session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" ! -name "mirror_*" 2>/dev/null | sort | tail -n 1)"
-  [[ -n "$session" && -f "$session" ]] || return 0
-  sync_curl -X PUT --data-binary "@$session" "${FZFTASKS_SYNC_URL%/}/v1/sessions/$sid" >/dev/null 2>&1 || true
+  if [[ -z "$session" || ! -f "$session" ]]; then
+    rm -f "$SYNC_PENDING/$sid"
+    return 0
+  fi
+  touch "$SYNC_PENDING/$sid"
+  if sync_curl -X PUT --data-binary "@$session" "${FZFTASKS_SYNC_URL%/}/v1/sessions/$sid" >/dev/null 2>&1; then
+    rm -f "$SYNC_PENDING/$sid"
+  fi
+}
+
+sync_push_session() {
+  sync_push_sid "$(session_id "$1")"
+}
+
+flush_pending_sessions() {
+  [[ -n "$FZFTASKS_SYNC_URL" && -d "$SYNC_PENDING" ]] || return 0
+  local f
+  for f in "$SYNC_PENDING"/*; do
+    [[ -f "$f" ]] || continue
+    sync_push_sid "$(basename "$f")"
+  done
 }
 
 # Download the mirrored pi session transcript for KEY from the Hub when it has
@@ -343,7 +393,7 @@ reset_stale() {
   [[ -n "$1" ]] && where="$where AND key = $(q "$1")"
   while IFS=$'\t' read -r key pid; do
     if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
-      sql "UPDATE items SET state = 'waiting', pid = NULL, updated_at = $(now) WHERE key = $(q "$key") AND state = 'running';"
+      sql "UPDATE items SET state = 'waiting', pid = NULL, updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key") AND state = 'running';"
       # Remove the item's "working" record from the picker's terminal.
       queue_notification "$key" clear ""
     fi
@@ -354,7 +404,7 @@ reset_stale() {
 # running.
 claim() {
   local changed
-  changed="$(sql "UPDATE items SET state = 'running', pid = $2, host = COALESCE(NULLIF(host, ''), $(q "$FZFTASKS_HOST")), updated_at = $(now) WHERE key = $(q "$1") AND deleted_at IS NULL AND state != 'running'; SELECT changes();")"
+  changed="$(sql "UPDATE items SET state = 'running', pid = $2, host = COALESCE(NULLIF(host, ''), $(q "$FZFTASKS_HOST")), updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$1") AND deleted_at IS NULL AND state != 'running'; SELECT changes();")"
   [[ "$changed" == 1 ]]
 }
 
@@ -582,7 +632,7 @@ prepare_workspace() {
       return 1
       ;;
   esac
-  sql "UPDATE items SET workspace = $(q "$WORKSPACE") WHERE key = $(q "$1");"
+  sql "UPDATE items SET workspace = $(q "$WORKSPACE"), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$1");"
 }
 
 # ---------- Prompts ----------
@@ -798,7 +848,7 @@ cmd_start() {
       host="$(item_field "$key" host)"
       if [[ -z "$host" ]]; then
         host="${target_host:-$(choose_host "$key")}" || return 0
-        sql "UPDATE items SET host = $(q "$host"), updated_at = $(now) WHERE key = $(q "$key");"
+        sql "UPDATE items SET host = $(q "$host"), updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");"
       fi
       if [[ "$tpl" == open ]]; then
         cmd_open "$key"
@@ -816,7 +866,7 @@ cmd_start() {
       if [[ -n "$cwd" ]]; then
         [[ "$kind" == adhoc ]] || die "start: --cwd is only supported for ad-hoc items"
         title="$(printf '%s' "$title" | tr '\t\n' '  ')"
-        sql "INSERT INTO items (key, title, details, workspace, external_workspace, host, state, updated_at, deleted_at) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), $(q "$cwd"), 1, $(q "$FZFTASKS_HOST"), 'todo', $(now), NULL) ON CONFLICT(key) DO UPDATE SET title=excluded.title, details=excluded.details, workspace=excluded.workspace, external_workspace=1, host=excluded.host, state='todo', pid=NULL, updated_at=excluded.updated_at, deleted_at=NULL;"
+        sql "INSERT INTO items (key, title, details, workspace, external_workspace, host, state, updated_at, deleted_at, rev) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), $(q "$cwd"), 1, $(q "$FZFTASKS_HOST"), 'todo', $(now), NULL, 1) ON CONFLICT(key) DO UPDATE SET title=excluded.title, details=excluded.details, workspace=excluded.workspace, external_workspace=1, host=excluded.host, state='todo', pid=NULL, updated_at=excluded.updated_at, deleted_at=NULL, rev=COALESCE(items.rev, 0) + 1;"
         rm -f "$tmp"
         sync_hub >/dev/null 2>&1 || true
         # stdin may be the (drained) details pipe of "new --cwd"; pi needs the
@@ -851,7 +901,7 @@ cmd_start() {
         parse_pr_key "$key"
         repo="$PR_REPO"
       fi
-      sql "INSERT INTO items (key, title, details, repo, host, state, updated_at, deleted_at) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), NULLIF($(q "$repo"), ''), NULLIF($(q "$host"), ''), 'todo', $(now), NULL) ON CONFLICT(key) DO UPDATE SET title=excluded.title, details=excluded.details, repo=excluded.repo, workspace=NULL, external_workspace=NULL, host=excluded.host, state='todo', pid=NULL, updated_at=excluded.updated_at, deleted_at=NULL;"
+      sql "INSERT INTO items (key, title, details, repo, host, state, updated_at, deleted_at, rev) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), NULLIF($(q "$repo"), ''), NULLIF($(q "$host"), ''), 'todo', $(now), NULL, 1) ON CONFLICT(key) DO UPDATE SET title=excluded.title, details=excluded.details, repo=excluded.repo, workspace=NULL, external_workspace=NULL, host=excluded.host, state='todo', pid=NULL, updated_at=excluded.updated_at, deleted_at=NULL, rev=COALESCE(items.rev, 0) + 1;"
       rm -f "$tmp"
       if [[ "$tpl" == track ]]; then
         sync_hub >/dev/null 2>&1 || true
@@ -892,7 +942,7 @@ start_run() {
 
   claim "$key" "$$" || fail "$key is already running"
   if ! prepare_workspace "$key"; then
-    sql "UPDATE items SET state = 'todo', pid = NULL, updated_at = $(now) WHERE key = $(q "$key");"
+    sql "UPDATE items SET state = 'todo', pid = NULL, updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");"
     fail "Failed to prepare the workspace for $key"
   fi
 
@@ -1073,7 +1123,7 @@ cmd_open() {
   host="$(item_field "$key" host)"
   if [[ -z "$host" ]]; then
     host="$(choose_host "$key")" || return 0
-    sql "UPDATE items SET host = $(q "$host"), updated_at = $(now) WHERE key = $(q "$key");"
+    sql "UPDATE items SET host = $(q "$host"), updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");"
   fi
   if ! is_local_host "$host"; then
     sync_hub || fail "Failed to sync $key to Hub before opening on $host"
@@ -1139,7 +1189,7 @@ cmd_done() {
   for k in "$@"; do
     keys+=("$(resolve_key "$k")")
   done
-  sql "UPDATE items SET state = 'done', updated_at = $(now) WHERE key IN $(sql_list "${keys[@]}") AND deleted_at IS NULL;"
+  sql "UPDATE items SET state = 'done', updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key IN $(sql_list "${keys[@]}") AND deleted_at IS NULL;"
   for k in "${keys[@]}"; do
     status_item "$k" clear
   done
@@ -1154,7 +1204,7 @@ cmd_reopen() {
   for k in "$@"; do
     keys+=("$(resolve_key "$k")")
   done
-  sql "UPDATE items SET state = 'waiting', updated_at = $(now) WHERE key IN $(sql_list "${keys[@]}") AND state = 'done' AND deleted_at IS NULL;"
+  sql "UPDATE items SET state = 'waiting', updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key IN $(sql_list "${keys[@]}") AND state = 'done' AND deleted_at IS NULL;"
   sync_hub >/dev/null 2>&1 || true
 }
 
@@ -1244,7 +1294,7 @@ cmd_reply() {
 
   # Claim only while still waiting: the item may have been opened or marked as
   # done while the reply was written.
-  changed="$(sql "UPDATE items SET state = 'running', pid = $$, updated_at = $(now) WHERE key = $(q "$key") AND state = 'waiting' AND deleted_at IS NULL; SELECT changes();")"
+  changed="$(sql "UPDATE items SET state = 'running', pid = $$, updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key") AND state = 'waiting' AND deleted_at IS NULL; SELECT changes();")"
   if [[ "$changed" != 1 ]]; then
     rm -f "$prompt_file"
     fail "$key is no longer waiting, the reply was not sent"
@@ -1257,6 +1307,7 @@ cmd_reply() {
 # Remote entrypoints invoked on the target host via "rex -S <host> run".
 cmd_remote_start() {
   local key="$1" tpl="$2"
+  FZFTASKS_NONINTERACTIVE=1
   init
   sync_hub || die "__remote-start: sync failed"
   start_run "$key" "$tpl"
@@ -1264,6 +1315,7 @@ cmd_remote_start() {
 
 cmd_remote_open() {
   local key="$1" tpl="$2" client_label="$3"
+  FZFTASKS_NONINTERACTIVE=1
   init
   sync_hub || die "__remote-open: sync failed"
   FZFTASKS_CLIENT_LABEL="$client_label" cmd_open "$key" "$tpl"
@@ -1271,6 +1323,7 @@ cmd_remote_open() {
 
 cmd_remote_reply() {
   local key="$1" reply_b64="$2" workspace prompt_file changed
+  FZFTASKS_NONINTERACTIVE=1
   init
   sync_hub || die "__remote-reply: sync failed"
   reset_stale "$key"
@@ -1284,7 +1337,7 @@ cmd_remote_reply() {
     printf '\n%s\n' "(You are still running unattended, nobody is watching this session. Stop again at the FIRST point where you would ask the user anything and state the exact question.)"
   } >"$prompt_file"
 
-  changed="$(sql "UPDATE items SET state = 'running', pid = $$, updated_at = $(now) WHERE key = $(q "$key") AND state = 'waiting' AND deleted_at IS NULL; SELECT changes();")"
+  changed="$(sql "UPDATE items SET state = 'running', pid = $$, updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key") AND state = 'waiting' AND deleted_at IS NULL; SELECT changes();")"
   if [[ "$changed" != 1 ]]; then
     rm -f "$prompt_file"
     die "$key is no longer waiting"
@@ -1344,7 +1397,7 @@ cmd_run() {
 
   new="waiting"
   [[ "$prev" == done ]] && new="done"
-  sql "UPDATE items SET state = $(q "$new"), pid = NULL, updated_at = $(now) WHERE key = $(q "$key") AND state = 'running';"
+  sql "UPDATE items SET state = $(q "$new"), pid = NULL, updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key") AND state = 'running';"
   rm -f "$prompt_file" "$errf"
   sync_push_session "$key"
   sync_hub >/dev/null 2>&1 || true
@@ -1528,12 +1581,12 @@ delete_item() {
     # up its worktree and native session when it receives the tombstone.
     rm -f "$SESSIONS/mirror_${sid}.jsonl"
   fi
-  rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid"
+  rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid" "$SYNC_PENDING/$sid"
   status_item "$key" clear
 
   if [[ -n "$FZFTASKS_SYNC_URL" ]]; then
     ts="$(now)"
-    sql "UPDATE items SET deleted_at = $ts, updated_at = $ts WHERE key = $(q "$key");"
+    sql "UPDATE items SET deleted_at = $ts, updated_at = $ts, rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");"
     sync_delete_session "$key"
     sync_hub >/dev/null 2>&1 || true
   else

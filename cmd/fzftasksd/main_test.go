@@ -53,7 +53,7 @@ func TestSyncMergeAndAuth(t *testing.T) {
 		UpdatedAt: 100,
 		Host:      strPtr("ricos-mac-mini"),
 	}
-	if err := srv.upsertItems([]Item{hubItem}); err != nil {
+	if err := srv.upsertItems([]Item{hubItem}, "ricos-mac-mini"); err != nil {
 		t.Fatalf("seed upsert: %v", err)
 	}
 
@@ -199,5 +199,57 @@ func TestSessionUploadDownloadAndETag(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotModified {
 		t.Fatalf("expected 304, got %d", resp.StatusCode)
+	}
+}
+
+func TestSyncSameSecondTransitions(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := NewServer(dir, "ricos-mac-mini", "tok")
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	sendSync := func(host string, items []Item) map[string]Item {
+		t.Helper()
+		body, _ := json.Marshal(SyncRequest{Host: host, Items: items})
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/sync", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+		defer resp.Body.Close()
+		var out SyncResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		m := map[string]Item{}
+		for _, it := range out.Items {
+			m[it.Key] = it
+		}
+		return m
+	}
+
+	// Same-second transitions: todo (rev 1) -> running (rev 2) -> waiting (rev 3)
+	// all with updated_at = 500.
+	m := sendSync("ricos-mbp", []Item{{
+		Key: "adhoc:fast", Title: "Fast", State: "todo", UpdatedAt: 500, Host: strPtr("ricos-mbp"), Rev: 1,
+	}})
+	if m["adhoc:fast"].State != "todo" || m["adhoc:fast"].Rev != 1 {
+		t.Fatalf("expected todo rev 1, got %+v", m["adhoc:fast"])
+	}
+	m = sendSync("ricos-mbp", []Item{{
+		Key: "adhoc:fast", Title: "Fast", State: "running", PID: intPtr(42), UpdatedAt: 500, Host: strPtr("ricos-mbp"), Rev: 2,
+	}})
+	if m["adhoc:fast"].State != "running" || m["adhoc:fast"].Rev != 2 {
+		t.Fatalf("expected running rev 2, got %+v", m["adhoc:fast"])
+	}
+	m = sendSync("ricos-mbp", []Item{{
+		Key: "adhoc:fast", Title: "Fast", State: "waiting", UpdatedAt: 500, Host: strPtr("ricos-mbp"), Rev: 3,
+	}})
+	if m["adhoc:fast"].State != "waiting" || m["adhoc:fast"].Rev != 3 {
+		t.Fatalf("expected waiting rev 3, got %+v", m["adhoc:fast"])
 	}
 }

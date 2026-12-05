@@ -39,6 +39,7 @@ type Item struct {
 	ExternalWorkspace *int64  `json:"external_workspace"`
 	Host              *string `json:"host"`
 	DeletedAt         *int64  `json:"deleted_at"`
+	Rev               int64   `json:"rev"`
 }
 
 type SyncRequest struct {
@@ -115,6 +116,7 @@ CREATE TABLE IF NOT EXISTS items (
 		"ALTER TABLE items ADD COLUMN external_workspace INTEGER;",
 		"ALTER TABLE items ADD COLUMN host TEXT;",
 		"ALTER TABLE items ADD COLUMN deleted_at INTEGER;",
+		"ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;",
 	}
 	for _, m := range migrations {
 		_, _ = s.runSQL(m, false)
@@ -123,7 +125,7 @@ CREATE TABLE IF NOT EXISTS items (
 }
 
 func (s *Server) listItems() ([]Item, error) {
-	q := `SELECT key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at FROM items;`
+	q := `SELECT key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at, COALESCE(rev, 0) AS rev FROM items;`
 	out, err := s.runSQL(q, true)
 	if err != nil {
 		return nil, err
@@ -157,21 +159,29 @@ func sqlInt(v *int64) string {
 	return strconv.FormatInt(*v, 10)
 }
 
-func (s *Server) upsertItems(items []Item) error {
+func (s *Server) upsertItems(items []Item, senderHost string) error {
 	if len(items) == 0 {
 		return nil
+	}
+	guard := ""
+	if senderHost != "" && senderHost != s.hubHost {
+		guard = fmt.Sprintf(
+			"NOT (items.state = 'running' AND COALESCE(items.host, '') = %s) AND ",
+			sqlRequiredText(s.hubHost),
+		)
 	}
 	var b strings.Builder
 	b.WriteString("BEGIN IMMEDIATE;\n")
 	for _, it := range items {
 		fmt.Fprintf(&b,
-			"INSERT INTO items (key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at) "+
-				"VALUES (%s, %s, %s, %s, %s, %s, %s, %d, %s, %s, %s) "+
+			"INSERT INTO items (key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at, rev) "+
+				"VALUES (%s, %s, %s, %s, %s, %s, %s, %d, %s, %s, %s, %d) "+
 				"ON CONFLICT(key) DO UPDATE SET "+
 				"title=excluded.title, details=excluded.details, repo=excluded.repo, "+
 				"workspace=excluded.workspace, state=excluded.state, pid=excluded.pid, "+
 				"updated_at=excluded.updated_at, external_workspace=excluded.external_workspace, "+
-				"host=excluded.host, deleted_at=excluded.deleted_at;\n",
+				"host=excluded.host, deleted_at=excluded.deleted_at, rev=excluded.rev "+
+				"WHERE %s(excluded.rev > items.rev OR (excluded.rev = items.rev AND (excluded.updated_at > items.updated_at OR (excluded.updated_at = items.updated_at AND excluded.deleted_at IS NOT NULL AND items.deleted_at IS NULL))));\n",
 			sqlRequiredText(it.Key),
 			sqlRequiredText(it.Title),
 			sqlText(it.Details),
@@ -183,31 +193,13 @@ func (s *Server) upsertItems(items []Item) error {
 			sqlInt(it.ExternalWorkspace),
 			sqlText(it.Host),
 			sqlInt(it.DeletedAt),
+			it.Rev,
+			guard,
 		)
 	}
 	b.WriteString("COMMIT;\n")
 	_, err := s.runSQL(b.String(), false)
 	return err
-}
-
-// shouldReplace decides whether incoming should replace existing on the Hub.
-func shouldReplace(existing, incoming Item, hubHost, senderHost string) bool {
-	// Never let a remote spoke overwrite an item actively running on the Hub.
-	if existing.State == "running" && existing.Host != nil && *existing.Host == hubHost && senderHost != hubHost {
-		return false
-	}
-	// If existing is actively running on senderHost, senderHost is authoritative.
-	if existing.Host != nil && *existing.Host == senderHost && incoming.UpdatedAt >= existing.UpdatedAt {
-		return true
-	}
-	if incoming.UpdatedAt > existing.UpdatedAt {
-		return true
-	}
-	// Break ties in favor of deletion tombstones so deletes propagate cleanly.
-	if incoming.UpdatedAt == existing.UpdatedAt && incoming.DeletedAt != nil && existing.DeletedAt == nil {
-		return true
-	}
-	return false
 }
 
 func (s *Server) authOK(r *http.Request) bool {
@@ -263,36 +255,23 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	existingList, err := s.listItems()
-	if err != nil {
-		http.Error(w, "read db: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	byKey := make(map[string]Item, len(existingList))
-	for _, it := range existingList {
-		byKey[it.Key] = it
-	}
-
-	var toUpsert []Item
+	var valid []Item
 	for _, inc := range req.Items {
 		if inc.Key == "" || inc.State == "" {
 			continue
 		}
-		cur, exists := byKey[inc.Key]
-		if !exists || shouldReplace(cur, inc, s.hubHost, req.Host) {
-			byKey[inc.Key] = inc
-			toUpsert = append(toUpsert, inc)
-		}
+		valid = append(valid, inc)
 	}
 
-	if err := s.upsertItems(toUpsert); err != nil {
+	if err := s.upsertItems(valid, req.Host); err != nil {
 		http.Error(w, "write db: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	merged := make([]Item, 0, len(byKey))
-	for _, it := range byKey {
-		merged = append(merged, it)
+	merged, err := s.listItems()
+	if err != nil {
+		http.Error(w, "read db: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 	sort.Slice(merged, func(i, j int) bool { return merged[i].Key < merged[j].Key })
 
