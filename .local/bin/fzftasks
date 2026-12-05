@@ -70,6 +70,12 @@ FZFTASKS_WORKTREE_DIR="${FZFTASKS_WORKTREE_DIR:-$HOME/.worktrees}"
 FZFTASKS_PI="${FZFTASKS_PI:-pi}"
 # Seconds between automatic refreshes of the list.
 FZFTASKS_REFRESH_INTERVAL="${FZFTASKS_REFRESH_INTERVAL:-10}"
+# Name of this machine (used to track item host affinity and Rex targets).
+FZFTASKS_HOST="${FZFTASKS_HOST:-$(scutil --get LocalHostName 2>/dev/null || hostname -s)}"
+# Optional fzftasksd Hub URL (e.g. http://ricos-mac-mini:6260) and bearer token
+# for multi-host sync. Leave empty for standalone local mode.
+FZFTASKS_SYNC_URL="${FZFTASKS_SYNC_URL:-}"
+FZFTASKS_SYNC_TOKEN="${FZFTASKS_SYNC_TOKEN:-}"
 
 DB="$FZFTASKS_STATE_DIR/fzftasks.db"
 LOG="$FZFTASKS_STATE_DIR/fzftasks.log"
@@ -78,6 +84,7 @@ WORKSPACES="$FZFTASKS_STATE_DIR/workspaces"
 # Notifications of finished background runs, one file per item, shown by the
 # picker on its next reload.
 NOTIFY="$FZFTASKS_STATE_DIR/notify"
+SYNC_ETAGS="$FZFTASKS_STATE_DIR/etags"
 PROMPTS="$FZFTASKS_CONFIG_DIR/prompts"
 
 # Bash 5.2+ expands "&" in the replacement of ${var//pattern/replacement} to the
@@ -131,7 +138,7 @@ q() {
 }
 
 init() {
-  mkdir -p "$FZFTASKS_STATE_DIR" "$SESSIONS" "$WORKSPACES" "$NOTIFY" || die "cannot create $FZFTASKS_STATE_DIR"
+  mkdir -p "$FZFTASKS_STATE_DIR" "$SESSIONS" "$WORKSPACES" "$NOTIFY" "$SYNC_ETAGS" || die "cannot create $FZFTASKS_STATE_DIR"
   sql >/dev/null <<'SQL' || die "cannot initialize $DB"
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS items (
@@ -152,10 +159,121 @@ SQL
   # --cwd"), which is never prepared or removed by fzftasks. Added later, see
   # the repo column.
   sql "ALTER TABLE items ADD COLUMN external_workspace INTEGER;" >/dev/null 2>&1 || true
+  # Execution host that owns the item's workspace and pi session, and soft-delete
+  # tombstone timestamp for multi-host sync.
+  sql "ALTER TABLE items ADD COLUMN host TEXT;" >/dev/null 2>&1 || true
+  sql "ALTER TABLE items ADD COLUMN deleted_at INTEGER;" >/dev/null 2>&1 || true
 }
 
 item_field() {
-  sql "SELECT $2 FROM items WHERE key = $(q "$1");"
+  sql "SELECT $2 FROM items WHERE key = $(q "$1") AND deleted_at IS NULL;"
+}
+
+# Return 0 when KEY is owned by this machine (or has no host assigned yet).
+is_local_host() {
+  [[ -z "$1" || "$1" == "$FZFTASKS_HOST" ]]
+}
+
+# Run curl against the fzftasksd Hub with auth and short timeouts so offline
+# mode fails fast.
+sync_curl() {
+  local args=(--silent --show-error --fail --connect-timeout 1 --max-time 3)
+  [[ -n "$FZFTASKS_SYNC_TOKEN" ]] && args+=(-H "Authorization: Bearer $FZFTASKS_SYNC_TOKEN")
+  curl "${args[@]}" "$@"
+}
+
+# Remove local workspaces and session files for items owned by this host that
+# were soft-deleted on another host and synced as tombstones. Dirty worktrees
+# are kept (without --force) and show up in "fzftasks worktrees".
+cleanup_deleted_local() {
+  local key sid
+  while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    remove_local_workspace "$key" >/dev/null 2>&1 || true
+    sid="$(session_id "$key")"
+    find "$SESSIONS" -type f -name "*_${sid}.jsonl" -delete 2>/dev/null || true
+    rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid"
+    status_item "$key" clear
+    sql "UPDATE items SET workspace = NULL WHERE key = $(q "$key");" >/dev/null 2>&1 || true
+  done < <(sql "SELECT key FROM items WHERE deleted_at IS NOT NULL AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST") AND (workspace IS NOT NULL OR key != '');")
+}
+
+# Exchange all items with the fzftasksd Hub and merge into local SQLite.
+# No-op when FZFTASKS_SYNC_URL is unset; fails silently when offline.
+sync_hub() {
+  [[ -n "$FZFTASKS_SYNC_URL" ]] || return 0
+  local local_json payload resp merge_sql
+  local_json="$(sqlite3 -batch -cmd ".timeout 5000" -json "$DB" \
+    "SELECT key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at FROM items;" 2>/dev/null)"
+  [[ -n "$local_json" ]] || local_json="[]"
+  payload="$(jq -nc --arg host "$FZFTASKS_HOST" --argjson items "$local_json" '{host: $host, items: $items}')" || return 1
+  resp="$(sync_curl -X POST -H "Content-Type: application/json" --data-binary "$payload" "${FZFTASKS_SYNC_URL%/}/v1/sync" 2>/dev/null)" || return 1
+
+  merge_sql="$(jq -r --arg local_host "$FZFTASKS_HOST" '
+    def sq: if . == null then "NULL" else "'"'"'" + (tostring | gsub("'"'"'"; "'"''"'")) + "'"'"'" end;
+    def iq: if . == null then "NULL" else (tostring) end;
+    "BEGIN IMMEDIATE;",
+    (.items[]? |
+      "INSERT INTO items (key, title, details, repo, workspace, state, pid, updated_at, external_workspace, host, deleted_at) VALUES ("
+      + (.key | sq) + ", " + (.title | sq) + ", " + (.details | sq) + ", " + (.repo | sq) + ", "
+      + (.workspace | sq) + ", " + (.state | sq) + ", " + (.pid | iq) + ", " + (.updated_at | iq) + ", "
+      + (.external_workspace | iq) + ", " + (.host | sq) + ", " + (.deleted_at | iq) + ") "
+      + "ON CONFLICT(key) DO UPDATE SET "
+      + "title=excluded.title, details=excluded.details, repo=excluded.repo, "
+      + "workspace=excluded.workspace, state=excluded.state, pid=excluded.pid, "
+      + "updated_at=excluded.updated_at, external_workspace=excluded.external_workspace, "
+      + "host=excluded.host, deleted_at=excluded.deleted_at "
+      + "WHERE NOT (items.state = '\''running'\'' AND COALESCE(items.host, " + ($local_host | sq) + ") = " + ($local_host | sq) + ") "
+      + "AND (excluded.updated_at > items.updated_at OR (excluded.updated_at = items.updated_at AND excluded.deleted_at IS NOT NULL AND items.deleted_at IS NULL));"
+    ),
+    "COMMIT;"
+  ' <<<"$resp" 2>/dev/null)" || return 1
+
+  sql <<<"$merge_sql" >/dev/null 2>&1 || return 1
+  cleanup_deleted_local
+}
+
+# Upload the local pi session transcript for KEY to the Hub so other hosts can
+# preview it even when this machine is offline.
+sync_push_session() {
+  [[ -n "$FZFTASKS_SYNC_URL" ]] || return 0
+  local sid session
+  sid="$(session_id "$1")"
+  session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" ! -name "mirror_*" 2>/dev/null | sort | tail -n 1)"
+  [[ -n "$session" && -f "$session" ]] || return 0
+  sync_curl -X PUT --data-binary "@$session" "${FZFTASKS_SYNC_URL%/}/v1/sessions/$sid" >/dev/null 2>&1 || true
+}
+
+# Download the mirrored pi session transcript for KEY from the Hub when it has
+# changed (conditional GET with ETag).
+sync_pull_session() {
+  [[ -n "$FZFTASKS_SYNC_URL" ]] || return 0
+  local sid etag_file etag tmp hdrs code new_etag
+  sid="$(session_id "$1")"
+  etag_file="$SYNC_ETAGS/$sid"
+  etag=""
+  [[ -f "$etag_file" ]] && etag="$(<"$etag_file")"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/fzftasks-sess.XXXXXX")"
+  hdrs="$(mktemp "${TMPDIR:-/tmp}/fzftasks-hdrs.XXXXXX")"
+  local args=(--silent --connect-timeout 1 --max-time 3 -D "$hdrs" -o "$tmp" -w '%{http_code}')
+  [[ -n "$FZFTASKS_SYNC_TOKEN" ]] && args+=(-H "Authorization: Bearer $FZFTASKS_SYNC_TOKEN")
+  [[ -n "$etag" ]] && args+=(-H "If-None-Match: $etag")
+  code="$(curl "${args[@]}" "${FZFTASKS_SYNC_URL%/}/v1/sessions/$sid" 2>/dev/null)" || code="000"
+  if [[ "$code" == "200" && -s "$tmp" ]]; then
+    mv "$tmp" "$SESSIONS/mirror_${sid}.jsonl"
+    new_etag="$(awk 'tolower($1)=="etag:" { gsub(/\r/, "", $2); print $2; exit }' "$hdrs")"
+    [[ -n "$new_etag" ]] && printf '%s' "$new_etag" >"$etag_file"
+  else
+    rm -f "$tmp"
+  fi
+  rm -f "$hdrs"
+}
+
+sync_delete_session() {
+  [[ -n "$FZFTASKS_SYNC_URL" ]] || return 0
+  local sid
+  sid="$(session_id "$1")"
+  sync_curl -X DELETE "${FZFTASKS_SYNC_URL%/}/v1/sessions/$sid" >/dev/null 2>&1 || true
 }
 
 kind_of() {
@@ -205,7 +323,7 @@ resolve_key() {
     printf '%s' "$key"
     return
   }
-  existing="$(sql "SELECT key FROM items WHERE key = $(q "$key") COLLATE NOCASE ORDER BY key = $(q "$key") DESC LIMIT 1;")"
+  existing="$(sql "SELECT key FROM items WHERE key = $(q "$key") COLLATE NOCASE AND deleted_at IS NULL ORDER BY key = $(q "$key") DESC LIMIT 1;")"
   if [[ -n "$existing" ]]; then
     printf '%s' "$existing"
     return
@@ -218,10 +336,10 @@ resolve_key() {
   printf '%s' "$key"
 }
 
-# Move "running" items whose process is gone (crash, reboot, closed tab) to
-# "waiting". Without a key all running items are checked.
+# Move "running" items owned by this host whose process is gone (crash, reboot,
+# closed tab) to "waiting". Without a key all local running items are checked.
 reset_stale() {
-  local where="state = 'running'" key pid
+  local where="state = 'running' AND deleted_at IS NULL AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST")" key pid
   [[ -n "$1" ]] && where="$where AND key = $(q "$1")"
   while IFS=$'\t' read -r key pid; do
     if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
@@ -232,10 +350,11 @@ reset_stale() {
   done < <(sql "SELECT key, pid FROM items WHERE $where;")
 }
 
-# Atomically mark an item as running. Fails when it is already running.
+# Atomically mark an item as running on this host. Fails when it is already
+# running.
 claim() {
   local changed
-  changed="$(sql "UPDATE items SET state = 'running', pid = $2, updated_at = $(now) WHERE key = $(q "$1") AND state != 'running'; SELECT changes();")"
+  changed="$(sql "UPDATE items SET state = 'running', pid = $2, host = COALESCE(NULLIF(host, ''), $(q "$FZFTASKS_HOST")), updated_at = $(now) WHERE key = $(q "$1") AND deleted_at IS NULL AND state != 'running'; SELECT changes();")"
   [[ "$changed" == 1 ]]
 }
 
@@ -576,11 +695,63 @@ render_prompt() {
 
 # ---------- Commands ----------
 
+# Ask which Rex host should run KEY: local host first, followed by all hosts
+# from "rex hosts check --json" with their live reachability status. Skips the
+# picker and returns FZFTASKS_HOST when sync is disabled or no other hosts are
+# configured.
+choose_host() {
+  local key="$1" hosts_json rows sel chosen status
+  if [[ -z "$FZFTASKS_SYNC_URL" ]] || ! command -v rex >/dev/null 2>&1; then
+    printf '%s' "$FZFTASKS_HOST"
+    return 0
+  fi
+  hosts_json="$(rex hosts check --json 2>/dev/null)" || {
+    printf '%s' "$FZFTASKS_HOST"
+    return 0
+  }
+  rows="$(
+    printf '%s\treachable\t%s \033[90m(local)\033[0m\n' "$FZFTASKS_HOST" "$FZFTASKS_HOST"
+    jq -r --arg local "$FZFTASKS_HOST" '
+      .hosts[]?
+      | select(.label != $local)
+      | .label + "\t" + (.status // "unknown") + "\t" + .label
+        + (if .status == "reachable" then " \u001b[32m(reachable)\u001b[0m"
+           else " \u001b[90m(" + (.status // "down") + ")\u001b[0m" end)
+    ' <<<"$hosts_json" 2>/dev/null
+  )"
+  if [[ "$(printf '%s\n' "$rows" | wc -l | tr -d '[:space:]')" -le 1 ]]; then
+    printf '%s' "$FZFTASKS_HOST"
+    return 0
+  fi
+
+  sel="$(printf '%s\n' "$rows" | fzf \
+    --ansi \
+    --delimiter $'\t' \
+    --with-nth 3 \
+    --reverse \
+    --height 100% \
+    --info right \
+    --prompt "$ICON_TASKS Host: " \
+    --border rounded \
+    --border-label " $ICON_TASKS Run $key on " \
+    --border-label-pos center)" || return 1
+
+  chosen="$(printf '%s' "$sel" | cut -f1)"
+  status="$(printf '%s' "$sel" | cut -f2)"
+  [[ -n "$chosen" ]] || return 1
+  if [[ "$status" != "reachable" ]]; then
+    fail "Host $chosen is not reachable ($status)"
+  fi
+  printf '%s' "$chosen"
+}
+
 cmd_start() {
-  local key="" title="" repo="" repo_given=0 details_stdin=0 cwd="" kind state tmp tpl
+  local key="" title="" repo="" repo_given=0 details_stdin=0 cwd="" target_host="" kind state tmp tpl host
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --cwd) cwd="$PWD"; shift ;;
+      --host=*) target_host="${1#*=}"; shift ;;
+      --host) target_host="$2"; shift 2 ;;
       --title=*) title="${1#*=}"; shift ;;
       --title) title="$2"; shift 2 ;;
       --repo=*) repo="${1#*=}"; repo_given=1; shift ;;
@@ -604,6 +775,7 @@ cmd_start() {
   esac
 
   init
+  sync_hub >/dev/null 2>&1 || true
   # The same pull request may be handed over with a differently spelled
   # repository; reuse its item, and spell new keys like on GitHub.
   key="$(resolve_key "$key" github)"
@@ -621,6 +793,11 @@ cmd_start() {
       ;;
     todo)
       tpl="$(choose_prompt "$key" 0)" || return 0
+      host="$(item_field "$key" host)"
+      if [[ -z "$host" ]]; then
+        host="${target_host:-$(choose_host "$key")}" || return 0
+        sql "UPDATE items SET host = $(q "$host"), updated_at = $(now) WHERE key = $(q "$key");"
+      fi
       if [[ "$tpl" == open ]]; then
         cmd_open "$key"
         return
@@ -637,8 +814,9 @@ cmd_start() {
       if [[ -n "$cwd" ]]; then
         [[ "$kind" == adhoc ]] || die "start: --cwd is only supported for ad-hoc items"
         title="$(printf '%s' "$title" | tr '\t\n' '  ')"
-        sql "INSERT INTO items (key, title, details, workspace, external_workspace, state, updated_at) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), $(q "$cwd"), 1, 'todo', $(now));"
+        sql "INSERT INTO items (key, title, details, workspace, external_workspace, host, state, updated_at, deleted_at) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), $(q "$cwd"), 1, $(q "$FZFTASKS_HOST"), 'todo', $(now), NULL) ON CONFLICT(key) DO UPDATE SET title=excluded.title, details=excluded.details, workspace=excluded.workspace, external_workspace=1, host=excluded.host, state='todo', pid=NULL, updated_at=excluded.updated_at, deleted_at=NULL;"
         rm -f "$tmp"
+        sync_hub >/dev/null 2>&1 || true
         # stdin may be the (drained) details pipe of "new --cwd"; pi needs the
         # terminal, otherwise it falls back to print mode and exits at once.
         exec "$SCRIPT" __run "$key" </dev/tty
@@ -656,15 +834,25 @@ cmd_start() {
         rm -f "$tmp"
         return 0
       fi
+      host=""
+      if [[ "$tpl" != track ]]; then
+        if [[ -n "$target_host" ]]; then
+          host="$target_host"
+        elif ! host="$(choose_host "$key")"; then
+          rm -f "$tmp"
+          return 0
+        fi
+      fi
       title="$(printf '%s' "$title" | tr '\t\n' '  ')"
       # Pull requests work in their own repository, spelled like in the key.
       if [[ "$kind" == pr ]]; then
         parse_pr_key "$key"
         repo="$PR_REPO"
       fi
-      sql "INSERT INTO items (key, title, details, repo, state, updated_at) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), NULLIF($(q "$repo"), ''), 'todo', $(now));"
+      sql "INSERT INTO items (key, title, details, repo, host, state, updated_at, deleted_at) VALUES ($(q "$key"), $(q "$title"), CAST(readfile($(q "$tmp")) AS TEXT), NULLIF($(q "$repo"), ''), NULLIF($(q "$host"), ''), 'todo', $(now), NULL) ON CONFLICT(key) DO UPDATE SET title=excluded.title, details=excluded.details, repo=excluded.repo, workspace=NULL, external_workspace=NULL, host=excluded.host, state='todo', pid=NULL, updated_at=excluded.updated_at, deleted_at=NULL;"
       rm -f "$tmp"
       if [[ "$tpl" == track ]]; then
+        sync_hub >/dev/null 2>&1 || true
         echo "Tracking $key"
         return 0
       fi
@@ -686,8 +874,19 @@ cmd_start() {
 
 # Start a background run of a "todo" item with the given prompt template.
 start_run() {
-  local key="$1" tpl="$2" prompt_file
+  local key="$1" tpl="$2" host prompt_file
   WARN=""
+
+  host="$(item_field "$key" host)"
+  if ! is_local_host "$host"; then
+    sync_hub || fail "Failed to sync $key to Hub before starting on $host"
+    if ! rex_run_remote "$host" fzftasks __remote-start "$key" "$tpl"; then
+      fail "Failed to start $key on $host"
+    fi
+    sync_hub >/dev/null 2>&1 || true
+    echo "Started $key on $host"
+    return 0
+  fi
 
   claim "$key" "$$" || fail "$key is already running"
   if ! prepare_workspace "$key"; then
@@ -699,6 +898,7 @@ start_run() {
   render_prompt "$tpl" "$key" "$(item_field "$key" title)" "$WORKSPACE" "$(item_field "$key" details)" "$(item_field "$key" repo)" >"$prompt_file"
 
   launch_run "$key" "$prompt_file"
+  sync_hub >/dev/null 2>&1 || true
 
   echo "Started $key"
   [[ -n "$WARN" ]] && pause
@@ -718,15 +918,52 @@ rex_type_command() {
   printf '%s' "$3" | rex send -s "$1" -b "$2" && rex send-key -s "$1" -b "$2" enter
 }
 
-# Switch the Rex app showing the current pane to SESSION. Passing -C with the
-# owning client avoids ambiguity when multiple Rex apps (e.g. Mac + iPad) are
-# connected at the same time.
-rex_select_session() {
-  local session="$1" client args=()
-  client="$(rex block ls -s "$REX_BLOCK" --json 2>/dev/null |
+# Return the label (e.g. "ricos-mbp", "ipad-pro-11-gen-1") of the Rex app
+# currently showing $REX_BLOCK, so cross-host session.select can target the same
+# client on another Rex server.
+rex_client_label() {
+  in_rex || return 0
+  local owner
+  owner="$(rex block ls -s "$REX_BLOCK" --json 2>/dev/null |
     jq -r --arg block "$REX_BLOCK" '.blocks[]? | select(.block_id == $block) | .owner // empty')"
-  [[ "$client" == client:* ]] && args=(-C "$client")
-  rex "${args[@]}" do session.select session_id="$session" >/dev/null 2>&1
+  [[ "$owner" == client:* ]] || return 0
+  rex client ls --json 2>/dev/null |
+    jq -r --arg id "$owner" '.clients[]? | select(.client_id == $id) | .info.label // empty'
+}
+
+# Switch the Rex app showing the current pane (or matching CLIENT_LABEL) to
+# SESSION on HOST (local when HOST is empty or matches FZFTASKS_HOST). Passing
+# -C avoids ambiguity when multiple Rex apps (e.g. Mac + iPad) are connected.
+rex_select_session() {
+  local session="$1" host="${2:-}" client_label="${3:-${FZFTASKS_CLIENT_LABEL:-}}"
+  local srv_args=() client="" cli_args=()
+  if ! is_local_host "$host"; then
+    srv_args=(-S "$host")
+    [[ -z "$client_label" ]] && client_label="$(rex_client_label)"
+  fi
+  if [[ -n "$client_label" ]]; then
+    client="$(rex "${srv_args[@]}" client ls --json 2>/dev/null |
+      jq -r --arg label "$client_label" '.clients[]? | select(.info.label == $label) | .client_id // empty' | head -n 1)"
+  elif [[ -n "${REX_BLOCK:-}" ]] && is_local_host "$host"; then
+    client="$(rex block ls -s "$REX_BLOCK" --json 2>/dev/null |
+      jq -r --arg block "$REX_BLOCK" '.blocks[]? | select(.block_id == $block) | .owner // empty')"
+  fi
+  [[ "$client" == client:* ]] && cli_args=(-C "$client")
+  rex "${srv_args[@]}" "${cli_args[@]}" do session.select session_id="$session" >/dev/null 2>&1
+}
+
+# Run a short-lived command on remote Rex HOST inside a temporary session,
+# waiting for it to finish and cleaning up the temporary session afterwards.
+rex_run_remote() {
+  local host="$1" tmp_sess rc
+  shift
+  command -v rex >/dev/null 2>&1 || return 1
+  tmp_sess="$(rex -S "$host" new "fzftasks-remote" --json 2>/dev/null | jq -r '.session_id // empty')"
+  [[ -n "$tmp_sess" ]] || return 1
+  rex -S "$host" run -s "$tmp_sess" --focus=false --interactive --wait -- "$@"
+  rc=$?
+  rex -S "$host" kill "$tmp_sess" >/dev/null 2>&1 || true
+  return "$rc"
 }
 
 # Open the item's layout in a new Rex session labelled LABEL: a terminal in the
@@ -786,18 +1023,23 @@ item_tab_title() {
 # its Rex session and return 0. Returns 1 when not in Rex, when the run is in
 # the background (no controlling terminal), or when no matching session exists.
 select_rex_session() {
-  local key="$1" pid tty label session
+  local key="$1" host pid tty label session srv_args=()
   in_rex || return 1
-  pid="$(item_field "$key" pid)"
-  [[ -n "$pid" ]] || return 1
-  tty="$(ps -o tty= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
-  [[ -n "$tty" && "$tty" != "??" ]] || return 1
+  host="$(item_field "$key" host)"
+  if is_local_host "$host"; then
+    pid="$(item_field "$key" pid)"
+    [[ -n "$pid" ]] || return 1
+    tty="$(ps -o tty= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+    [[ -n "$tty" && "$tty" != "??" ]] || return 1
+  else
+    srv_args=(-S "$host")
+  fi
 
   label="$(item_tab_title "$key" "$(item_field "$key" title)" "$(item_field "$key" repo)")"
-  session="$(rex ls --json 2>/dev/null | jq -r --arg label "$label" '[.sessions[]? | select(.label == $label)][-1].session_id // empty')"
+  session="$(rex "${srv_args[@]}" ls --json 2>/dev/null | jq -r --arg label "$label" '[.sessions[]? | select(.label == $label)][-1].session_id // empty')"
   [[ -n "$session" ]] || return 1
 
-  if ! rex_select_session "$session"; then
+  if ! rex_select_session "$session" "$host"; then
     echo "Found the Rex session \"$label\", but could not switch to it"
     echo "(turn on \"Remote Control\" in the Rex settings under \"Server > Client Info\")"
     pause
@@ -812,7 +1054,7 @@ select_rex_session() {
 # prompt template TPL, the rendered prompt is sent as the first message of the
 # interactive pi (a foreground run).
 cmd_open() {
-  local key="$1" tpl="$2" state title repo run_cmd nvim_cmd tab_title prompt_file
+  local key="$1" tpl="$2" state host client_label title repo run_cmd nvim_cmd tab_title prompt_file
   [[ -n "$key" ]] || die "open: missing key"
   WARN=""
 
@@ -824,6 +1066,21 @@ cmd_open() {
   if [[ "$state" == running ]]; then
     select_rex_session "$key" && return 0
     fail "$key is already running"
+  fi
+
+  host="$(item_field "$key" host)"
+  if [[ -z "$host" ]]; then
+    host="$(choose_host "$key")" || return 0
+    sql "UPDATE items SET host = $(q "$host"), updated_at = $(now) WHERE key = $(q "$key");"
+  fi
+  if ! is_local_host "$host"; then
+    sync_hub || fail "Failed to sync $key to Hub before opening on $host"
+    client_label="$(rex_client_label)"
+    if ! rex_run_remote "$host" fzftasks __remote-open "$key" "$tpl" "$client_label"; then
+      fail "Failed to open $key on $host"
+    fi
+    sync_hub >/dev/null 2>&1 || true
+    return 0
   fi
 
   prepare_workspace "$key" || fail "Failed to prepare the workspace for $key"
@@ -880,10 +1137,11 @@ cmd_done() {
   for k in "$@"; do
     keys+=("$(resolve_key "$k")")
   done
-  sql "UPDATE items SET state = 'done', updated_at = $(now) WHERE key IN $(sql_list "${keys[@]}");"
+  sql "UPDATE items SET state = 'done', updated_at = $(now) WHERE key IN $(sql_list "${keys[@]}") AND deleted_at IS NULL;"
   for k in "${keys[@]}"; do
     status_item "$k" clear
   done
+  sync_hub >/dev/null 2>&1 || true
 }
 
 # Move done items back to waiting. Other states are left unchanged.
@@ -894,7 +1152,8 @@ cmd_reopen() {
   for k in "$@"; do
     keys+=("$(resolve_key "$k")")
   done
-  sql "UPDATE items SET state = 'waiting', updated_at = $(now) WHERE key IN $(sql_list "${keys[@]}") AND state = 'done';"
+  sql "UPDATE items SET state = 'waiting', updated_at = $(now) WHERE key IN $(sql_list "${keys[@]}") AND state = 'done' AND deleted_at IS NULL;"
+  sync_hub >/dev/null 2>&1 || true
 }
 
 # Create an ad-hoc item in $EDITOR: the first non-empty line is the title, the
@@ -939,7 +1198,7 @@ launch_run() {
 # Continue a waiting item in the background: the reply is written in $EDITOR
 # (an empty reply cancels) and sent to the item's session with "pi -p".
 cmd_reply() {
-  local key="$1" workspace tmp prompt_file changed
+  local key="$1" host workspace tmp prompt_file reply_b64 changed
   [[ -n "$key" ]] || die "reply: missing key"
 
   init
@@ -947,15 +1206,30 @@ cmd_reply() {
   reset_stale "$key"
   [[ "$(item_field "$key" state)" == waiting ]] ||
     fail "Only waiting items can be continued in the background"
-  workspace="$(item_field "$key" workspace)"
-  [[ -n "$workspace" && -d "$workspace" ]] ||
-    fail "Workspace of $key not found, open the item instead"
+  host="$(item_field "$key" host)"
+  if is_local_host "$host"; then
+    workspace="$(item_field "$key" workspace)"
+    [[ -n "$workspace" && -d "$workspace" ]] ||
+      fail "Workspace of $key not found, open the item instead"
+  fi
 
   tmp="$(mktemp "${TMPDIR:-/tmp}/fzftasks-reply.XXXXXX")" || die "cannot create a temporary file"
   mv "$tmp" "$tmp.md" && tmp="$tmp.md"
   "${EDITOR:-nvim}" "$tmp"
   if ! grep -q '[^[:space:]]' "$tmp"; then
     rm -f "$tmp"
+    return 0
+  fi
+
+  if ! is_local_host "$host"; then
+    reply_b64="$(base64 <"$tmp" | tr -d '\n')"
+    rm -f "$tmp"
+    sync_hub || fail "Failed to sync before continuing $key on $host"
+    if ! rex_run_remote "$host" fzftasks __remote-reply "$key" "$reply_b64"; then
+      fail "Failed to continue $key on $host"
+    fi
+    sync_hub >/dev/null 2>&1 || true
+    echo "Continued $key on $host"
     return 0
   fi
 
@@ -968,13 +1242,53 @@ cmd_reply() {
 
   # Claim only while still waiting: the item may have been opened or marked as
   # done while the reply was written.
-  changed="$(sql "UPDATE items SET state = 'running', pid = $$, updated_at = $(now) WHERE key = $(q "$key") AND state = 'waiting'; SELECT changes();")"
+  changed="$(sql "UPDATE items SET state = 'running', pid = $$, updated_at = $(now) WHERE key = $(q "$key") AND state = 'waiting' AND deleted_at IS NULL; SELECT changes();")"
   if [[ "$changed" != 1 ]]; then
     rm -f "$prompt_file"
     fail "$key is no longer waiting, the reply was not sent"
   fi
   launch_run "$key" "$prompt_file"
+  sync_hub >/dev/null 2>&1 || true
   echo "Continued $key"
+}
+
+# Remote entrypoints invoked on the target host via "rex -S <host> run".
+cmd_remote_start() {
+  local key="$1" tpl="$2"
+  init
+  sync_hub || die "__remote-start: sync failed"
+  start_run "$key" "$tpl"
+}
+
+cmd_remote_open() {
+  local key="$1" tpl="$2" client_label="$3"
+  init
+  sync_hub || die "__remote-open: sync failed"
+  FZFTASKS_CLIENT_LABEL="$client_label" cmd_open "$key" "$tpl"
+}
+
+cmd_remote_reply() {
+  local key="$1" reply_b64="$2" workspace prompt_file changed
+  init
+  sync_hub || die "__remote-reply: sync failed"
+  reset_stale "$key"
+  [[ "$(item_field "$key" state)" == waiting ]] || die "$key is not waiting"
+  workspace="$(item_field "$key" workspace)"
+  [[ -n "$workspace" && -d "$workspace" ]] || die "workspace of $key not found"
+
+  prompt_file="$(mktemp "${TMPDIR:-/tmp}/fzftasks-prompt.XXXXXX")"
+  {
+    printf '%s' "$reply_b64" | base64 -d 2>/dev/null || printf '%s' "$reply_b64" | base64 -D
+    printf '\n%s\n' "(You are still running unattended, nobody is watching this session. Stop again at the FIRST point where you would ask the user anything and state the exact question.)"
+  } >"$prompt_file"
+
+  changed="$(sql "UPDATE items SET state = 'running', pid = $$, updated_at = $(now) WHERE key = $(q "$key") AND state = 'waiting' AND deleted_at IS NULL; SELECT changes();")"
+  if [[ "$changed" != 1 ]]; then
+    rm -f "$prompt_file"
+    die "$key is no longer waiting"
+  fi
+  launch_run "$key" "$prompt_file"
+  sync_hub >/dev/null 2>&1 || true
 }
 
 # Run pi for an item and track its state. With --prompt-file the run is a
@@ -1030,6 +1344,8 @@ cmd_run() {
   [[ "$prev" == done ]] && new="done"
   sql "UPDATE items SET state = $(q "$new"), pid = NULL, updated_at = $(now) WHERE key = $(q "$key") AND state = 'running';"
   rm -f "$prompt_file" "$errf"
+  sync_push_session "$key"
+  sync_hub >/dev/null 2>&1 || true
 
   if [[ -n "$prompt_file" ]]; then
     if [[ "$rc" == 0 ]]; then
@@ -1058,12 +1374,13 @@ age() {
 }
 
 cmd_list() {
-  local ts key state title updated icon kind
+  local ts key state title updated host icon kind host_tag
   init
   reset_stale
+  sync_hub >/dev/null 2>&1 || true
   ts="$(now)"
-  sql "SELECT key, state, title, updated_at FROM items ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 WHEN 'todo' THEN 2 ELSE 3 END, updated_at DESC;" |
-    while IFS=$'\t' read -r key state title updated; do
+  sql "SELECT key, state, title, updated_at, COALESCE(host, '') FROM items WHERE deleted_at IS NULL ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 WHEN 'todo' THEN 2 ELSE 3 END, updated_at DESC;" |
+    while IFS=$'\t' read -r key state title updated host; do
       case "$state" in
         running) icon=$'\033[33m◐' ;;
         waiting) icon=$'\033[35m●' ;;
@@ -1071,14 +1388,16 @@ cmd_list() {
         *) icon=$'\033[32m✓' ;;
       esac
       kind="$(kind_of "$key")"
-      printf '%s\t%s %-7s\033[0m \033[36m%-5s\033[0m %s \033[90m%s\033[0m\n' \
-        "$key" "$icon" "$state" "$kind" "$title" "$(age $((ts - updated)))"
+      host_tag=""
+      [[ -n "$FZFTASKS_SYNC_URL" && -n "$host" ]] && host_tag=" \033[90m[$host]\033[0m"
+      printf '%s\t%s %-7s\033[0m \033[36m%-5s\033[0m %s%b \033[90m%s\033[0m\n' \
+        "$key" "$icon" "$state" "$kind" "$title" "$host_tag" "$(age $((ts - updated)))"
     done
   # Report all running items as "working". Finished runs are reported by the
   # notifications afterwards.
   while IFS= read -r key; do
     status_item "$key" working "Running pi"
-  done < <(sql "SELECT key FROM items WHERE state = 'running';")
+  done < <(sql "SELECT key FROM items WHERE state = 'running' AND deleted_at IS NULL;")
   flush_notifications
 }
 
@@ -1115,7 +1434,7 @@ cmd_refresh() {
 }
 
 cmd_preview() {
-  local key mode=summary sid session msg details workspace repo
+  local key mode=summary sid session msg details workspace repo host
   if [[ "$1" == --transcript ]]; then
     mode=transcript
     shift
@@ -1125,6 +1444,10 @@ cmd_preview() {
   init
 
   if [[ "$mode" == transcript ]]; then
+    host="$(item_field "$key" host)"
+    if [[ -n "$FZFTASKS_SYNC_URL" ]] && ! is_local_host "$host"; then
+      sync_pull_session "$key"
+    fi
     sid="$(session_id "$key")"
     session="$(find "$SESSIONS" -type f -name "*_${sid}.jsonl" 2>/dev/null | sort | tail -n 1)"
     [[ -n "$session" ]] && msg="$(transcript "$session")"
@@ -1136,6 +1459,10 @@ cmd_preview() {
     printf '# %s\n\n' "$(item_field "$key" title)"
     printf -- '- **Key:** `%s`\n' "$key"
     printf -- '- **State:** %s\n' "$(item_field "$key" state)"
+    host="$(item_field "$key" host)"
+    if [[ -n "$host" || -n "$FZFTASKS_SYNC_URL" ]]; then
+      printf -- '- **Host:** %s\n' "${host:-unassigned}"
+    fi
     repo="$(item_field "$key" repo)"
     printf -- '- **Repository:** %s\n' "$repo"
     workspace="$(item_field "$key" workspace)"
@@ -1149,43 +1476,63 @@ cmd_preview() {
   } | md_render
 }
 
+# Remove the local workspace (scratch dir or git worktree without --force) for
+# KEY. External workspaces ("new --cwd") are never removed. Returns 1 when a
+# worktree cannot be removed (e.g. uncommitted local changes).
+remove_local_workspace() {
+  local key="$1" workspace ext repo
+  workspace="$(sql "SELECT COALESCE(workspace, '') FROM items WHERE key = $(q "$key");")"
+  ext="$(sql "SELECT COALESCE(external_workspace, 0) FROM items WHERE key = $(q "$key");")"
+  if [[ "$ext" == 1 || -z "$workspace" || ! -d "$workspace" ]]; then
+    return 0
+  fi
+  if [[ "$workspace" == "$WORKSPACES"/* ]]; then
+    rm -rf "$workspace"
+    return 0
+  fi
+  if [[ "$(kind_of "$key")" == pr ]]; then
+    parse_pr_key "$key"
+    repo="$PR_REPO"
+  else
+    repo="$(sql "SELECT COALESCE(repo, '') FROM items WHERE key = $(q "$key");")"
+  fi
+  repo="$(local_repo "$repo")" || repo=""
+  if [[ -z "$repo" ]] || ! git -C "$FZFTASKS_GITHUB_DIR/$repo" worktree remove "$workspace"; then
+    echo "Failed to remove the worktree $workspace (local changes?), $key is kept"
+    return 1
+  fi
+}
+
 # Delete a done item, its session and workspace. Prints the reason and returns
 # 1 when the item is kept.
 delete_item() {
-  local key="$1" workspace repo
+  local key="$1" host sid ts
   if [[ "$(item_field "$key" state)" != done ]]; then
     echo "$key is not done, mark it as done first (alt-d)"
     return 1
   fi
 
-  # Remove the workspace: scratch directories are deleted, worktrees are
-  # removed without --force (refuses on local changes). The branch is kept.
-  # The item is only deleted when the workspace is gone, so it can be retried.
-  # External workspaces ("new --cwd") are never removed.
-  workspace="$(item_field "$key" workspace)"
-  if [[ "$(item_field "$key" external_workspace)" == 1 ]]; then
-    :
-  elif [[ -n "$workspace" && -d "$workspace" ]]; then
-    if [[ "$workspace" == "$WORKSPACES"/* ]]; then
-      rm -rf "$workspace"
-    else
-      if [[ "$(kind_of "$key")" == pr ]]; then
-        parse_pr_key "$key"
-        repo="$PR_REPO"
-      else
-        repo="$(item_field "$key" repo)"
-      fi
-      repo="$(local_repo "$repo")" || repo=""
-      if [[ -z "$repo" ]] || ! git -C "$FZFTASKS_GITHUB_DIR/$repo" worktree remove "$workspace"; then
-        echo "Failed to remove the worktree $workspace (local changes?), $key is kept"
-        return 1
-      fi
-    fi
+  host="$(item_field "$key" host)"
+  sid="$(session_id "$key")"
+  if is_local_host "$host"; then
+    remove_local_workspace "$key" || return 1
+    find "$SESSIONS" -type f -name "*_${sid}.jsonl" -delete
+  else
+    # Remote item: remove any local transcript mirror; the owning host cleans
+    # up its worktree and native session when it receives the tombstone.
+    rm -f "$SESSIONS/mirror_${sid}.jsonl"
   fi
-  find "$SESSIONS" -type f -name "*_$(session_id "$key").jsonl" -delete
-  rm -f "$NOTIFY/$(session_id "$key")"
+  rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid"
   status_item "$key" clear
-  sql "DELETE FROM items WHERE key = $(q "$key");"
+
+  if [[ -n "$FZFTASKS_SYNC_URL" ]]; then
+    ts="$(now)"
+    sql "UPDATE items SET deleted_at = $ts, updated_at = $ts WHERE key = $(q "$key");"
+    sync_delete_session "$key"
+    sync_hub >/dev/null 2>&1 || true
+  else
+    sql "DELETE FROM items WHERE key = $(q "$key");"
+  fi
 }
 
 cmd_action() {
@@ -1295,7 +1642,7 @@ item_workspaces() {
   local workspace key state id
   while IFS=$'\t' read -r workspace key state; do
     id="$(path_id "$workspace")" && printf '%s\t%s\t%s\n' "$id" "$key" "$state"
-  done < <(sql "SELECT workspace, key, state FROM items WHERE COALESCE(workspace, '') != '' AND COALESCE(external_workspace, 0) != 1;")
+  done < <(sql "SELECT workspace, key, state FROM items WHERE deleted_at IS NULL AND COALESCE(workspace, '') != '' AND COALESCE(external_workspace, 0) != 1 AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST");")
 }
 
 # Print the item owning the worktree as "<key>\t<state>", nothing for other
@@ -1559,6 +1906,9 @@ Environment:
   FZFTASKS_PI               : pi binary (default: pi)
   FZFTASKS_REFRESH_INTERVAL : seconds between automatic reloads of the list
                               (default: 10)
+  FZFTASKS_HOST             : local host name (default: macOS LocalHostName)
+  FZFTASKS_SYNC_URL         : optional fzftasksd Hub URL for multi-host sync
+  FZFTASKS_SYNC_TOKEN       : bearer token for fzftasksd
 EOF
 }
 
@@ -1649,6 +1999,10 @@ case "${1:-}" in
     ;;
   __preview-toggle) cmd_preview_toggle ;;
   __refresh) cmd_refresh ;;
+  __sync) init && sync_hub ;;
+  __remote-start) cmd_remote_start "$2" "$3" ;;
+  __remote-open) cmd_remote_open "$2" "$3" "$4" ;;
+  __remote-reply) cmd_remote_reply "$2" "$3" ;;
   __run)
     shift
     cmd_run "$@"
