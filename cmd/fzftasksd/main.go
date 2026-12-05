@@ -114,9 +114,14 @@ CREATE TABLE IF NOT EXISTS items (
 	migrations := []string{
 		"ALTER TABLE items ADD COLUMN repo TEXT;",
 		"ALTER TABLE items ADD COLUMN external_workspace INTEGER;",
-		"ALTER TABLE items ADD COLUMN host TEXT;",
 		"ALTER TABLE items ADD COLUMN deleted_at INTEGER;",
 		"ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;",
+	}
+	if _, err := s.runSQL("ALTER TABLE items ADD COLUMN host TEXT;", false); err == nil {
+		_, _ = s.runSQL(fmt.Sprintf(
+			"UPDATE items SET host = %s WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');",
+			sqlRequiredText(s.hubHost),
+		), false)
 	}
 	for _, m := range migrations {
 		_, _ = s.runSQL(m, false)

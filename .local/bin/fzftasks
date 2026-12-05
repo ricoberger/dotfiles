@@ -167,12 +167,13 @@ SQL
   sql "ALTER TABLE items ADD COLUMN external_workspace INTEGER;" >/dev/null 2>&1 || true
   # Execution host that owns the item's workspace and pi session, and soft-delete
   # tombstone timestamp for multi-host sync.
-  sql "ALTER TABLE items ADD COLUMN host TEXT;" >/dev/null 2>&1 || true
+  if sql "ALTER TABLE items ADD COLUMN host TEXT;" >/dev/null 2>&1; then
+    # One-time backfill for pre-existing local tasks that already have a
+    # workspace, PID, or non-todo state; leave unstarted todo items unassigned.
+    sql "UPDATE items SET host = $(q "$FZFTASKS_HOST") WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');" >/dev/null 2>&1 || true
+  fi
   sql "ALTER TABLE items ADD COLUMN deleted_at INTEGER;" >/dev/null 2>&1 || true
   sql "ALTER TABLE items ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;" >/dev/null 2>&1 || true
-  # Backfill host for pre-existing local tasks that already have a workspace,
-  # PID, or non-todo state; leave unstarted todo items unassigned.
-  sql "UPDATE items SET host = $(q "$FZFTASKS_HOST") WHERE host IS NULL AND (workspace IS NOT NULL OR pid IS NOT NULL OR state != 'todo');" >/dev/null 2>&1 || true
 }
 
 item_field() {
@@ -247,7 +248,7 @@ sync_hub() {
       + "updated_at=excluded.updated_at, external_workspace=excluded.external_workspace, "
       + "host=excluded.host, deleted_at=excluded.deleted_at, rev=excluded.rev "
       + "WHERE NOT (items.state = '\''running'\'' AND COALESCE(items.host, " + ($local_host | sq) + ") = " + ($local_host | sq) + ") "
-      + "AND (excluded.rev > items.rev OR (excluded.rev = items.rev AND (excluded.updated_at > items.updated_at OR (excluded.updated_at = items.updated_at AND excluded.deleted_at IS NOT NULL AND items.deleted_at IS NULL))));"
+      + "AND (excluded.rev > items.rev OR (excluded.rev = items.rev AND excluded.updated_at >= items.updated_at));"
     ),
     "COMMIT;"
   ' "$resp_file" >"$merge_file" 2>/dev/null || {

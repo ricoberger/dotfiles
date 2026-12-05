@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -251,5 +253,115 @@ func TestSyncSameSecondTransitions(t *testing.T) {
 	}})
 	if m["adhoc:fast"].State != "waiting" || m["adhoc:fast"].Rev != 3 {
 		t.Fatalf("expected waiting rev 3, got %+v", m["adhoc:fast"])
+	}
+}
+
+func TestLegacyHostBackfillOneTime(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "fzftasks.db")
+	// Seed a legacy DB without the host/deleted_at/rev columns.
+	seed := `
+CREATE TABLE items (
+  key TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  details TEXT,
+  repo TEXT,
+  workspace TEXT,
+  state TEXT NOT NULL,
+  pid INTEGER,
+  updated_at INTEGER NOT NULL
+);
+INSERT INTO items (key, title, workspace, state, pid, updated_at) VALUES
+  ('adhoc:started', 'Started', '/tmp/ws', 'waiting', NULL, 100),
+  ('adhoc:todo', 'Unstarted', NULL, 'todo', NULL, 100);
+`
+	cmd := exec.Command("sqlite3", dbPath)
+	cmd.Stdin = strings.NewReader(seed)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed legacy db: %v: %s", err, out)
+	}
+
+	srv, err := NewServer(dir, "ricos-mac-mini", "tok")
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	items, err := srv.listItems()
+	if err != nil {
+		t.Fatalf("listItems: %v", err)
+	}
+	byKey := map[string]Item{}
+	for _, it := range items {
+		byKey[it.Key] = it
+	}
+	if byKey["adhoc:started"].Host == nil || *byKey["adhoc:started"].Host != "ricos-mac-mini" {
+		t.Fatalf("expected started legacy task to be backfilled to hub, got %+v", byKey["adhoc:started"])
+	}
+	if byKey["adhoc:todo"].Host != nil {
+		t.Fatalf("expected unstarted todo task to stay unassigned, got %+v", byKey["adhoc:todo"])
+	}
+}
+
+func TestSyncConcurrentSameSecondConvergence(t *testing.T) {
+	hubDir := t.TempDir()
+	spokeDir := t.TempDir()
+
+	srv, err := NewServer(hubDir, "ricos-mac-mini", "tok")
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Both Hub and Spoke independently edit the same key at rev=2, updated_at=600
+	// with different states (neither is a deletion).
+	if err := srv.upsertItems([]Item{{
+		Key: "adhoc:tie", Title: "Hub version", State: "waiting", UpdatedAt: 600, Host: strPtr("ricos-mac-mini"), Rev: 2,
+	}}, "ricos-mac-mini"); err != nil {
+		t.Fatalf("seed hub: %v", err)
+	}
+
+	fzftasksPath := filepath.Join("..", "..", ".local", "bin", "fzftasks")
+	runSpoke := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command(fzftasksPath, args...)
+		cmd.Env = append(os.Environ(),
+			"FZFTASKS_STATE_DIR="+spokeDir,
+			"FZFTASKS_HOST=ricos-mbp",
+			"FZFTASKS_SYNC_URL="+ts.URL,
+			"FZFTASKS_SYNC_TOKEN=tok",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fzftasks %v: %v: %s", args, err, out)
+		}
+	}
+
+	// Initialize spoke DB, then seed a conflicting edit at the same (rev=2, updated_at=600).
+	runSpoke("__sync")
+	seedSpoke := `UPDATE items SET title = 'Spoke version', state = 'done', updated_at = 600, rev = 2 WHERE key = 'adhoc:tie';`
+	cmd := exec.Command("sqlite3", filepath.Join(spokeDir, "fzftasks.db"), seedSpoke)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed spoke: %v: %s", err, out)
+	}
+
+	// Sync spoke against Hub: Hub wins the tie, and spoke converges to Hub's row.
+	runSpoke("__sync")
+
+	hubItems, err := srv.listItems()
+	if err != nil {
+		t.Fatalf("hub listItems: %v", err)
+	}
+	spokeSrv, err := NewServer(spokeDir, "ricos-mbp", "tok")
+	if err != nil {
+		t.Fatalf("spoke NewServer: %v", err)
+	}
+	spokeItems, err := spokeSrv.listItems()
+	if err != nil {
+		t.Fatalf("spoke listItems: %v", err)
+	}
+	if len(hubItems) != 1 || len(spokeItems) != 1 {
+		t.Fatalf("expected 1 item on each host, got hub=%d spoke=%d", len(hubItems), len(spokeItems))
+	}
+	if hubItems[0].State != spokeItems[0].State || hubItems[0].Title != spokeItems[0].Title {
+		t.Fatalf("hosts diverged after tie sync: hub=%+v spoke=%+v", hubItems[0], spokeItems[0])
 	}
 }
