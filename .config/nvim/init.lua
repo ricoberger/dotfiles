@@ -1361,3 +1361,31 @@ vim.keymap.set("n", "<leader>nk", function()
     { cwd = notes_dir, icon = "", title = "Notes Tags" }
   )
 end)
+
+--------------------------------------------------------------------------------
+-- AGENT COMMENTS
+--------------------------------------------------------------------------------
+
+-- Project-local comments stored in ".nvim-agent-comments.json" at the Git root,
+-- surfaced as diagnostics and edited/viewed in vertical markdown splits.
+require("core.agent_comments").setup()
+
+vim.keymap.set(
+  { "n", "x" },
+  "<leader>aa",
+  ":AgentCommentAdd<cr>",
+  { silent = true }
+)
+vim.keymap.set("n", "<leader>as", "<cmd>AgentCommentShow<cr>")
+vim.keymap.set("n", "<leader>ae", "<cmd>AgentCommentEdit<cr>")
+vim.keymap.set("n", "<leader>ar", "<cmd>AgentCommentReply<cr>")
+vim.keymap.set("n", "<leader>ad", "<cmd>AgentCommentDelete<cr>")
+vim.keymap.set(
+  { "n", "x" },
+  "<leader>aR",
+  ":AgentCommentReanchor<cr>",
+  { silent = true }
+)
+vim.keymap.set("n", "<leader>al", "<cmd>AgentCommentList<cr>")
+vim.keymap.set("n", "<leader>ax", "<cmd>AgentCommentClear<cr>")
+vim.keymap.set("n", "<leader>au", "<cmd>AgentCommentRefresh<cr>")

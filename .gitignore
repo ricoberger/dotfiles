@@ -132,3 +132,4 @@ Sessionx.vim
 .claude/*
 !.claude/skills/
 .worktrees
+.nvim-agent-comments.json
