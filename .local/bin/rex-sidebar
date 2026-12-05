@@ -915,15 +915,18 @@ inbox_fetch_source() {
               + reset)' <<<"$json"
       ;;
     agents)
-      # Args: <session> <block> <window>
-      # "<icon> [<state>] <title or session>" / "<app> · <kind> · <msg> ·
-      # <progress> · <age>" (gray, empty parts left out), with the icon in the
-      # color of the state, for every status record of every terminal. The
-      # root record of a terminal is left out when it has child records, which
-      # carry the information (e.g. the idle fzftasks UI and its tasks).
+      # Args: <session> <block> <window> <host>
+      # "<icon> [<state>] <title or session>" / "<app> · <host> · <kind> ·
+      # <msg> · <progress> · <age>" (gray, empty parts left out), with the icon
+      # in the color of the state, for every status record of every terminal
+      # across the local and reachable remote Rex hosts. The root record of a
+      # terminal is left out when it has child records, which carry the
+      # information (e.g. the idle fzftasks UI and its tasks).
+      local local_host
+      local_host="${REX_SIDEBAR_HOST:-$(scutil --get LocalHostName 2>/dev/null || hostname -s)}"
       json="$(agents_json)" || return 1
-      jq -r --arg icon "$ICON_AGENT" "$INBOX_JQ"'
-        group_by(.block)
+      jq -r --arg icon "$ICON_AGENT" --arg local_host "$local_host" "$INBOX_JQ"'
+        group_by([.host, .block])
         | map(if any(.[]; .id != null) then map(select(.id != null)) else . end)
         | add // []
         | .[]
@@ -931,14 +934,15 @@ inbox_fetch_source() {
         # The colors of fzftasks: running (working) yellow, waiting for the
         # user (done, blocked) magenta.
         | ({working: "33", done: "35", blocked: "35", error: "31"}[.state] // "90") as $color
-        | item($time; "agent:" + .block + ":" + (.id // "");
-            .session; .block; .window; "";
+        | item($time; "agent:" + .host + ":" + .block + ":" + (.id // "");
+            .session; .block; .window; .host;
             esc($color) + $icon + reset + " [" + .state + "] "
               + (if (.title // "") != "" then .title
                  elif .session_label != "" then .session_label
                  else .session end);
             gray
-              + ([(.effective_app // "?"), (.kind // ""), (.msg // ""),
+              + ([(.effective_app // "?"), (if (.host // "") != "" then .host else $local_host end),
+                  (.kind // ""), (.msg // ""),
                   (if .progress != null then "\(.progress)%" else "" end), ago($time)]
                  | map(select(. != "")) | join(" · "))
               + reset)' <<<"$json"
@@ -946,34 +950,62 @@ inbox_fetch_source() {
   esac
 }
 
-# Print the status records (OSC 7501) of all terminals of all Rex sessions as
-# a JSON array of the records of "rex block call ... program_status", with the
-# session (id and label), block and window of their terminal.
-agents_json() {
-  local sessions session label block window
-  sessions="$("$REX" ls --json)" || return 1
-  jq -r '.sessions[] | [.session_id, (.label // "")] | @tsv' <<<"$sessions" |
+# Print the OSC 7501 status records of one Rex host (empty for the local host)
+# as newline-delimited JSON objects.
+agents_json_host() {
+  local host="$1" srv_args=() sessions session label block window
+  [[ -n "$host" ]] && srv_args=(-S "$host")
+  sessions="$("$REX" "${srv_args[@]}" ls --json 2>/dev/null)" || return 0
+  jq -r '.sessions[]? | [.session_id, (.label // "")] | @tsv' <<<"$sessions" |
     while IFS=$'\t' read -r session label; do
-      "$REX" block ls -s "$session" --json 2>/dev/null |
-        jq -r '.blocks[] | select(.creator_name == "com.superlogical.terminal")
+      "$REX" "${srv_args[@]}" block ls -s "$session" --json 2>/dev/null |
+        jq -r '.blocks[]? | select(.creator_name == "com.superlogical.terminal")
           | [.block_id, .window_id] | @tsv' |
         while IFS=$'\t' read -r block window; do
-          "$REX" block call -s "$session" -b "$block" program_status 2>/dev/null |
-            jq -c --arg session "$session" --arg label "$label" --arg block "$block" --arg window "$window" '
-              .records[]? | . + {session: $session, session_label: $label, block: $block, window: $window}'
+          "$REX" "${srv_args[@]}" block call -s "$session" -b "$block" program_status 2>/dev/null |
+            jq -c --arg host "$host" --arg session "$session" --arg label "$label" --arg block "$block" --arg window "$window" '
+              .records[]? | . + {host: $host, session: $session, session_label: $label, block: $block, window: $window}'
         done
-    done | jq -s -c '.'
+    done
+}
+
+# Print the status records (OSC 7501) of all terminals across the local Rex
+# server and all reachable remote Rex hosts as a JSON array.
+agents_json() {
+  local host
+  {
+    agents_json_host ""
+    "$REX" hosts check --json 2>/dev/null |
+      jq -r '.hosts[]? | select(.status == "reachable") | .label // empty' |
+      while IFS= read -r host; do
+        [[ -n "$host" ]] && agents_json_host "$host"
+      done
+  } | jq -s -c '.'
 }
 
 # Show the pane of an agent: switch the Rex app showing the sidebar to the
-# agent's session and window, and focus its pane.
+# agent's session and window (on HOST when remote), and focus its pane.
 focus_agent() {
-  local session="$1" block="$2" window="$3" client args=()
-  client="$("$REX" block ls -s "$REX_BLOCK" --json 2>/dev/null |
-    jq -r --arg block "$REX_BLOCK" '.blocks[] | select(.block_id == $block) | .owner // empty')"
-  [[ "$client" == client:* ]] && args=(-C "$client")
-  "$REX" "${args[@]}" do session.select session_id="$session" window_id="$window" >/dev/null 2>&1
-  "$REX" focus -s "$session" "$block" >/dev/null 2>&1
+  local session="$1" block="$2" window="$3" host="${4:-}"
+  local srv_args=() owner label client="" cli_args=()
+  owner="$("$REX" block ls -s "$REX_BLOCK" --json 2>/dev/null |
+    jq -r --arg block "$REX_BLOCK" '.blocks[]? | select(.block_id == $block) | .owner // empty')"
+  if [[ -n "$host" ]]; then
+    srv_args=(-S "$host")
+    if [[ "$owner" == client:* ]]; then
+      label="$("$REX" client ls --json 2>/dev/null |
+        jq -r --arg id "$owner" '.clients[]? | select(.client_id == $id) | .info.label // empty')"
+      if [[ -n "$label" ]]; then
+        client="$("$REX" -S "$host" client ls --json 2>/dev/null |
+          jq -r --arg label "$label" '.clients[]? | select(.info.label == $label) | .client_id // empty' | head -n 1)"
+      fi
+    fi
+  else
+    client="$owner"
+  fi
+  [[ "$client" == client:* ]] && cli_args=(-C "$client")
+  "$REX" "${srv_args[@]}" "${cli_args[@]}" do session.select session_id="$session" window_id="$window" >/dev/null 2>&1
+  "$REX" "${srv_args[@]}" focus -s "$session" "$block" >/dev/null 2>&1
 }
 
 # Refresh the cache of the given sources (all when none are given) whose last
@@ -1110,7 +1142,7 @@ inbox_action() {
     view:prs | view:issues) float "$FZFGH" view "$a1" ;;
     browse:prs | browse:issues) open "$a1" ;;
     view:jira) float "$BIN_DIR/fzfjira" "key = $a1" ;;
-    view:agents | browse:agents) focus_agent "$a1" "$a2" "$a3" ;;
+    view:agents | browse:agents) focus_agent "$a1" "$a2" "$a3" "$a4" ;;
     browse:jira)
       if [[ -n "$a2" ]]; then
         open "$a2"
