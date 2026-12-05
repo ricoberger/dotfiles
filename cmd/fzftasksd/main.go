@@ -78,7 +78,7 @@ func NewServer(stateDir, hubHost, token string) (*Server, error) {
 }
 
 func (s *Server) runSQL(query string, jsonMode bool) ([]byte, error) {
-	args := []string{"-batch", "-cmd", ".timeout 5000"}
+	args := []string{"-bail", "-batch", "-cmd", ".timeout 5000"}
 	if jsonMode {
 		args = append(args, "-json")
 	}

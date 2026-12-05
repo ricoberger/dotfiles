@@ -404,21 +404,37 @@ func TestTombstoneCleanupDoesNotRepeat(t *testing.T) {
 		}
 	}
 
-	// First sync pulls tombstone, removes ws, and bumps rev with workspace=NULL.
+	// First sync pulls tombstone, removes ws, and records local cleanup without bumping rev.
 	runSpoke()
 	if _, err := os.Stat(ws); !os.IsNotExist(err) {
 		t.Fatalf("expected workspace to be removed on first sync")
 	}
-	// Second sync publishes workspace=NULL (rev 3) to Hub; third sync must keep it NULL.
+
+	// Recreate ws as a sentinel: a second sync for the same tombstone must NOT re-run cleanup.
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatalf("recreate sentinel ws: %v", err)
+	}
 	runSpoke()
+	if _, err := os.Stat(ws); err != nil {
+		t.Fatalf("cleanup re-ran on unchanged tombstone: %v", err)
+	}
+
+	// If the hub recreates the task at rev 3 (with an older timestamp than now),
+	// syncing must preserve the recreated live task instead of overwriting it.
+	if err := srv.upsertItems([]Item{{
+		Key: "adhoc:del", Title: "Recreated", State: "todo",
+		UpdatedAt: 701, Host: strPtr("ricos-mac-mini"), DeletedAt: nil, Rev: 3,
+	}}, "ricos-mac-mini"); err != nil {
+		t.Fatalf("recreate on hub: %v", err)
+	}
 	runSpoke()
 
 	hubItems, err := srv.listItems()
 	if err != nil {
 		t.Fatalf("hub listItems: %v", err)
 	}
-	if len(hubItems) != 1 || hubItems[0].Workspace != nil {
-		t.Fatalf("expected hub workspace to be NULL after cleanup sync, got %+v", hubItems)
+	if len(hubItems) != 1 || hubItems[0].DeletedAt != nil || hubItems[0].Title != "Recreated" {
+		t.Fatalf("recreated task on hub was overwritten: %+v", hubItems)
 	}
 	spokeSrv, err := NewServer(spokeDir, "ricos-mbp", "tok")
 	if err != nil {
@@ -428,7 +444,50 @@ func TestTombstoneCleanupDoesNotRepeat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spoke listItems: %v", err)
 	}
-	if len(spokeItems) != 1 || spokeItems[0].Workspace != nil {
-		t.Fatalf("expected spoke workspace to stay NULL, got %+v", spokeItems)
+	if len(spokeItems) != 1 || spokeItems[0].DeletedAt != nil || spokeItems[0].Title != "Recreated" {
+		t.Fatalf("spoke did not receive recreated task: %+v", spokeItems)
+	}
+}
+
+func TestLegacyMigrationRollbackOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "fzftasks.db")
+	// Legacy DB with a trigger that aborts any UPDATE during backfill.
+	seed := `
+CREATE TABLE items (
+  key TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  details TEXT,
+  repo TEXT,
+  workspace TEXT,
+  state TEXT NOT NULL,
+  pid INTEGER,
+  updated_at INTEGER NOT NULL
+);
+INSERT INTO items (key, title, workspace, state, pid, updated_at) VALUES
+  ('adhoc:started', 'Started', '/tmp/ws', 'waiting', NULL, 100);
+CREATE TRIGGER fail_update BEFORE UPDATE ON items BEGIN
+  SELECT RAISE(ABORT, 'simulated backfill failure');
+END;
+`
+	cmd := exec.Command("sqlite3", dbPath)
+	cmd.Stdin = strings.NewReader(seed)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed db: %v: %s", err, out)
+	}
+
+	if _, err := NewServer(dir, "ricos-mac-mini", "tok"); err == nil {
+		t.Fatalf("expected NewServer to fail when backfill aborts")
+	}
+
+	// Verify the transaction rolled back and the host column was NOT added.
+	out, err := exec.Command("sqlite3", dbPath, "SELECT name FROM pragma_table_info('items');").CombinedOutput()
+	if err != nil {
+		t.Fatalf("pragma_table_info: %v: %s", err, out)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "host" {
+			t.Fatalf("host column should have been rolled back on migration failure")
+		}
 	}
 }

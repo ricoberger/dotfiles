@@ -134,7 +134,7 @@ now() {
 }
 
 sql() {
-  sqlite3 -batch -separator $'\t' -cmd ".timeout 5000" "$DB" "$@"
+  sqlite3 -bail -batch -separator $'\t' -cmd ".timeout 5000" "$DB" "$@"
 }
 
 # Quote a value as an SQL string literal.
@@ -156,6 +156,11 @@ CREATE TABLE IF NOT EXISTS items (
   state      TEXT NOT NULL,
   pid        INTEGER,
   updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_cleanups (
+  key        TEXT PRIMARY KEY,
+  deleted_at INTEGER NOT NULL,
+  rev        INTEGER NOT NULL
 );
 SQL
   local cols migrate=""
@@ -195,16 +200,16 @@ sync_curl() {
 # were soft-deleted on another host and synced as tombstones. Dirty worktrees
 # are kept (without --force) and show up in "fzftasks worktrees".
 cleanup_deleted_local() {
-  local key sid
-  while IFS= read -r key; do
+  local key del_at rev sid
+  while IFS=$'\t' read -r key del_at rev; do
     [[ -n "$key" ]] || continue
     remove_local_workspace "$key" >/dev/null 2>&1 || true
     sid="$(session_id "$key")"
     find "$SESSIONS" -type f -name "*_${sid}.jsonl" -delete 2>/dev/null || true
     rm -f "$NOTIFY/$sid" "$SYNC_ETAGS/$sid" "$SYNC_PENDING/$sid"
     status_item "$key" clear
-    sql "UPDATE items SET workspace = NULL, updated_at = $(now), rev = COALESCE(rev, 0) + 1 WHERE key = $(q "$key");" >/dev/null 2>&1 || true
-  done < <(sql "SELECT key FROM items WHERE deleted_at IS NOT NULL AND COALESCE(host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST") AND workspace IS NOT NULL;")
+    sql "INSERT OR REPLACE INTO local_cleanups (key, deleted_at, rev) VALUES ($(q "$key"), $del_at, $rev);" >/dev/null 2>&1 || true
+  done < <(sql "SELECT i.key, i.deleted_at, COALESCE(i.rev, 0) FROM items i WHERE i.deleted_at IS NOT NULL AND COALESCE(i.host, $(q "$FZFTASKS_HOST")) = $(q "$FZFTASKS_HOST") AND NOT EXISTS (SELECT 1 FROM local_cleanups c WHERE c.key = i.key AND c.deleted_at = i.deleted_at AND c.rev = COALESCE(i.rev, 0));")
 }
 
 # Exchange all items with the fzftasksd Hub and merge into local SQLite.
