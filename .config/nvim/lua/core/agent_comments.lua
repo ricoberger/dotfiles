@@ -377,6 +377,7 @@ local function refresh_buffer(bufnr, store, root)
         lnum = resolved.start_line - 1,
         end_lnum = resolved.end_line - 1,
         col = 0,
+        end_col = #(lines[resolved.end_line] or ""),
         severity = severity,
         source = DIAGNOSTIC_SOURCE,
         message = format_diagnostic_message(resolved),
