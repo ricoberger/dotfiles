@@ -231,6 +231,8 @@ local function show_split_viewer(title, content)
   local existing = find_named_buffer(name)
   if existing then
     local win = focus_buffer(existing)
+    vim.wo[win].wrap = true
+    vim.wo[win].linebreak = true
     vim.bo[existing].modifiable = true
     vim.api.nvim_buf_set_lines(existing, 0, -1, false, content)
     vim.bo[existing].modifiable = false
@@ -250,6 +252,8 @@ local function show_split_viewer(title, content)
 
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, bufnr)
+  vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
 
   return bufnr, win
 end
