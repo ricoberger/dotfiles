@@ -1379,10 +1379,11 @@ vim.keymap.set(
 vim.keymap.set("n", "<leader>as", "<cmd>AgentCommentShow<cr>")
 vim.keymap.set("n", "<leader>ae", "<cmd>AgentCommentEdit<cr>")
 vim.keymap.set("n", "<leader>ar", "<cmd>AgentCommentReply<cr>")
+vim.keymap.set("n", "<leader>aR", "<cmd>AgentCommentResolve<cr>")
 vim.keymap.set("n", "<leader>ad", "<cmd>AgentCommentDelete<cr>")
 vim.keymap.set(
   { "n", "x" },
-  "<leader>aR",
+  "<leader>am",
   ":AgentCommentReanchor<cr>",
   { silent = true }
 )

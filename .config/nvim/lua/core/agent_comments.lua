@@ -18,6 +18,8 @@ local NS = vim.api.nvim_create_namespace("agent-comments")
 --- @field body string
 --- @field created_at? string
 
+--- @alias AgentCommentStatus "open"|"answered"|"resolved"
+
 --- @class AgentComment
 --- @field id string
 --- @field path string
@@ -26,6 +28,7 @@ local NS = vim.api.nvim_create_namespace("agent-comments")
 --- @field context string[]
 --- @field context_start_offset integer
 --- @field body string
+--- @field status? AgentCommentStatus
 --- @field created_at? string
 --- @field replies? AgentCommentReply[]
 
@@ -268,6 +271,25 @@ end
 -- DIAGNOSTICS
 --------------------------------------------------------------------------------
 
+--- Return the effective workflow status of `comment` ("open", "answered", or
+--- "resolved"), inferring a default for legacy entries without a `status` field.
+--- @param comment AgentComment
+--- @return AgentCommentStatus
+local function effective_status(comment)
+  if
+    comment.status == "open"
+    or comment.status == "answered"
+    or comment.status == "resolved"
+  then
+    return comment.status
+  end
+  local replies = comment.replies or {}
+  if #replies > 0 and replies[#replies].author ~= "user" then
+    return "answered"
+  end
+  return "open"
+end
+
 --- Build a concise single-line diagnostic summary for `resolved`.
 --- @param resolved AgentCommentResolved
 --- @return string
@@ -276,17 +298,28 @@ local function format_diagnostic_message(resolved)
   local first_line = vim.split(comment.body or "", "\n", { plain = true })[1]
     or ""
   local replies = comment.replies or {}
+  local status = effective_status(comment)
 
-  local prefix = ""
+  --- @type string[]
+  local tags = {}
   if resolved.status == "stale" then
-    prefix = "[stale] "
-  elseif #replies == 1 then
-    prefix = "[1 reply] "
+    tags[#tags + 1] = "stale"
+  end
+  if status == "resolved" then
+    tags[#tags + 1] = "resolved"
+  elseif status == "answered" then
+    tags[#tags + 1] = "answered"
+  end
+  if #replies == 1 then
+    tags[#tags + 1] = "1 reply"
   elseif #replies > 1 then
-    prefix = string.format("[%d replies] ", #replies)
+    tags[#tags + 1] = string.format("%d replies", #replies)
   end
 
-  return prefix .. first_line
+  if #tags > 0 then
+    return string.format("[%s] %s", table.concat(tags, ", "), first_line)
+  end
+  return first_line
 end
 
 --- Refresh diagnostics for a single loaded buffer.
@@ -330,14 +363,14 @@ local function refresh_buffer(bufnr, store, root)
 
   for _, comment in ipairs(store.comments) do
     if comment.path == rel then
+      local status = effective_status(comment)
       local resolved = resolve_comment(comment, lines)
-      local replies = comment.replies or {}
 
-      local severity = vim.diagnostic.severity.INFO
-      if resolved.status == "stale" then
+      local severity = vim.diagnostic.severity.ERROR
+      if status == "answered" or status == "resolved" then
+        severity = vim.diagnostic.severity.INFO
+      elseif resolved.status == "stale" then
         severity = vim.diagnostic.severity.WARN
-      elseif #replies > 0 then
-        severity = vim.diagnostic.severity.HINT
       end
 
       diagnostics[#diagnostics + 1] = {
@@ -728,6 +761,7 @@ function M.add_comment(range)
       context = context,
       context_start_offset = context_start_offset,
       body = body,
+      status = "open",
       created_at = iso_timestamp(),
       replies = {},
     }
@@ -758,11 +792,15 @@ function M.show_comment()
 
     --- @type string[]
     local lines = {}
+    --- @type string[]
+    local status_parts = { effective_status(comment) }
     if resolved.status == "stale" then
-      table.insert(lines, string.format("# %s (stale)", location))
-    else
-      table.insert(lines, "# " .. location)
+      status_parts[#status_parts + 1] = "stale"
     end
+    table.insert(
+      lines,
+      string.format("# %s (%s)", location, table.concat(status_parts, ", "))
+    )
     table.insert(lines, "")
 
     local header = "## Comment"
@@ -830,6 +868,7 @@ function M.edit_comment()
       for _, item in ipairs(store.comments) do
         if item.id == comment.id then
           item.body = body
+          item.status = "open"
           found = true
           break
         end
@@ -893,6 +932,7 @@ function M.reply_comment()
             body = body,
             created_at = iso_timestamp(),
           }
+          item.status = "open"
           found = true
           break
         end
@@ -918,6 +958,55 @@ function M.reply_comment()
       M.refresh(root)
       vim.notify("AgentComments: Added reply", vim.log.levels.INFO)
     end)
+  end)
+end
+
+--- Mark the agent comment at the cursor line as resolved.
+--- @return nil
+function M.resolve_comment()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local root = find_root(bufnr)
+  if not root then
+    vim.notify(
+      "AgentComments: Could not determine project root",
+      vim.log.levels.WARN
+    )
+    return
+  end
+
+  with_comment_at_cursor(function(resolved)
+    local target_id = resolved.comment.id
+    local store, read_err = read_store(root)
+    if read_err or not store then
+      vim.notify("AgentComments: " .. tostring(read_err), vim.log.levels.ERROR)
+      return
+    end
+
+    local found = false
+    for _, item in ipairs(store.comments) do
+      if item.id == target_id then
+        item.status = "resolved"
+        found = true
+        break
+      end
+    end
+
+    if not found then
+      vim.notify(
+        "AgentComments: Comment no longer exists in store",
+        vim.log.levels.WARN
+      )
+      return
+    end
+
+    local ok, write_err = write_store(root, store)
+    if not ok then
+      vim.notify("AgentComments: " .. tostring(write_err), vim.log.levels.ERROR)
+      return
+    end
+
+    M.refresh(root)
+    vim.notify("AgentComments: Resolved comment", vim.log.levels.INFO)
   end)
 end
 
@@ -1121,11 +1210,12 @@ function M.list_comments()
     end
 
     local resolved = resolve_comment(comment, file_cache[abs])
-    local qf_type = "I"
-    if resolved.status == "stale" then
+    local status = effective_status(comment)
+    local qf_type = "E"
+    if status == "answered" or status == "resolved" then
+      qf_type = "I"
+    elseif resolved.status == "stale" then
       qf_type = "W"
-    elseif comment.replies and #comment.replies > 0 then
-      qf_type = "N"
     end
 
     items[#items + 1] = {
@@ -1143,8 +1233,8 @@ function M.list_comments()
 end
 
 --- Clear comments in the current project. When `all` is true, removes every
---- comment immediately; otherwise prompts to clear either replied comments or
---- all comments.
+--- comment immediately; otherwise prompts to clear resolved, answered &
+--- resolved, or all comments.
 --- @param all? boolean
 --- @return nil
 function M.clear_comments(all)
@@ -1168,7 +1258,7 @@ function M.clear_comments(all)
     return
   end
 
-  --- @param mode "replied"|"all"
+  --- @param mode "resolved"|"answered"|"all"
   local function apply(mode)
     if mode == "all" then
       store.comments = {}
@@ -1176,7 +1266,10 @@ function M.clear_comments(all)
       --- @type AgentComment[]
       local kept = {}
       for _, comment in ipairs(store.comments) do
-        if not comment.replies or #comment.replies == 0 then
+        local status = effective_status(comment)
+        local drop = status == "resolved"
+          or (mode == "answered" and status == "answered")
+        if not drop then
           kept[#kept + 1] = comment
         end
       end
@@ -1190,11 +1283,13 @@ function M.clear_comments(all)
     end
 
     M.refresh(root)
-    vim.notify(
-      mode == "all" and "AgentComments: Cleared all comments"
-        or "AgentComments: Cleared replied comments",
-      vim.log.levels.INFO
-    )
+    local msg = "AgentComments: Cleared all comments"
+    if mode == "resolved" then
+      msg = "AgentComments: Cleared resolved comments"
+    elseif mode == "answered" then
+      msg = "AgentComments: Cleared answered and resolved comments"
+    end
+    vim.notify(msg, vim.log.levels.INFO)
   end
 
   if all then
@@ -1202,19 +1297,33 @@ function M.clear_comments(all)
     return
   end
 
-  local replied_count = 0
+  local resolved_count = 0
+  local answered_or_resolved_count = 0
   for _, comment in ipairs(store.comments) do
-    if comment.replies and #comment.replies > 0 then
-      replied_count = replied_count + 1
+    local status = effective_status(comment)
+    if status == "resolved" then
+      resolved_count = resolved_count + 1
+      answered_or_resolved_count = answered_or_resolved_count + 1
+    elseif status == "answered" then
+      answered_or_resolved_count = answered_or_resolved_count + 1
     end
   end
 
-  --- @type { id: "replied"|"all", label: string }[]
+  --- @type { id: "resolved"|"answered"|"all", label: string }[]
   local choices = {}
-  if replied_count > 0 then
+  if resolved_count > 0 then
     choices[#choices + 1] = {
-      id = "replied",
-      label = string.format("Clear replied comments (%d)", replied_count),
+      id = "resolved",
+      label = string.format("Clear resolved comments (%d)", resolved_count),
+    }
+  end
+  if answered_or_resolved_count > resolved_count then
+    choices[#choices + 1] = {
+      id = "answered",
+      label = string.format(
+        "Clear answered & resolved comments (%d)",
+        answered_or_resolved_count
+      ),
     }
   end
   choices[#choices + 1] = {
@@ -1274,6 +1383,10 @@ end, {})
 
 vim.api.nvim_create_user_command("AgentCommentReply", function()
   M.reply_comment()
+end, {})
+
+vim.api.nvim_create_user_command("AgentCommentResolve", function()
+  M.resolve_comment()
 end, {})
 
 vim.api.nvim_create_user_command("AgentCommentDelete", function()
