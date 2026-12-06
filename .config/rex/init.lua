@@ -765,10 +765,7 @@ end
 -- (.config/ghostty/config).
 
 -- Windows
-rex.bind("cmd+n", "client.window.new")
 rex.bind("cmd+w", "client.close")
-rex.bind("shift+cmd+w", "client.window.close")
-rex.bind("ctrl+cmd+f", "client.window.fullscreen.toggle")
 
 -- Sessions
 rex.bind("cmd+s>n", "session.new")
@@ -783,14 +780,14 @@ rex.bind("cmd+t", "client.tab.new")
 rex.bind("alt+cmd+right", "client.tab.next")
 rex.bind("alt+cmd+left", "client.tab.previous")
 
-for i = 1, 9 do
-  rex.bind("cmd+[Digit" .. i .. "]", "client.tab.goto", { index = i })
-end
-
 -- Splits
-rex.bind("cmd+d", "pane.split.right")
-rex.bind("shift+cmd+d", "pane.split.down")
-rex.bind("shift+cmd+enter", "pane.zoom")
+rex.bind("cmd+d>left", "pane.split.left")
+rex.bind("cmd+d>right", "pane.split.right")
+rex.bind("cmd+d>up", "pane.split.up")
+rex.bind("cmd+d>down", "pane.split.down")
+rex.bind("cmd+d>enter", "pane.zoom")
+rex.bind("cmd+d>f", "pane.new_floating")
+rex.bind("cmd+d>m", "pane.minimize_floating")
 
 rex.bind("ctrl+cmd+left", "pane.focus.left")
 rex.bind("ctrl+cmd+right", "pane.focus.right")
