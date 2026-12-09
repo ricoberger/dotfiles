@@ -334,6 +334,40 @@ local function to_quickfix(items, title)
   vim.cmd("copen")
 end
 
+-- Diff exactly two selected files in a new tab.
+local function diff_files(specs)
+  if #specs ~= 2 then
+    vim.notify("Diff needs exactly 2 selected files", vim.log.levels.WARN)
+    return
+  end
+  for _, spec in ipairs(specs) do
+    if vim.fn.isdirectory(spec.path) == 1 then
+      vim.notify("Cannot diff a directory", vim.log.levels.WARN)
+      return
+    end
+  end
+  vim.cmd("tabnew " .. vim.fn.fnameescape(specs[1].path))
+  vim.cmd("vertical diffsplit " .. vim.fn.fnameescape(specs[2].path))
+end
+
+-- Diff exactly two selected buffers in a new tab.
+local function diff_buffers(bufs)
+  if #bufs ~= 2 then
+    vim.notify("Diff needs exactly 2 selected buffers", vim.log.levels.WARN)
+    return
+  end
+  for _, b in ipairs(bufs) do
+    if vim.fn.isdirectory(vim.api.nvim_buf_get_name(b)) == 1 then
+      vim.notify("Cannot diff a directory", vim.log.levels.WARN)
+      return
+    end
+  end
+  vim.cmd("tab sbuffer " .. bufs[1])
+  vim.cmd("diffthis")
+  vim.cmd("vertical sbuffer " .. bufs[2])
+  vim.cmd("diffthis")
+end
+
 -- Select handler for pickers whose candidates are plain file paths.
 local function file_on_select(dir)
   return function(key, selections)
@@ -346,6 +380,8 @@ local function file_on_select(dir)
     end
     if key == "ctrl-q" then
       to_quickfix(items, "Files")
+    elseif key == "alt-=" then
+      diff_files(specs)
     else
       open_files(specs, key)
     end
@@ -375,6 +411,8 @@ local function grep_on_select(dir)
     end
     if key == "ctrl-q" then
       to_quickfix(items, "Search")
+    elseif key == "alt-=" then
+      diff_files(specs)
     else
       open_files(specs, key)
     end
@@ -401,6 +439,8 @@ local function hunk_on_select(dir)
     end
     if key == "ctrl-q" then
       to_quickfix(items, "Git Diff")
+    elseif key == "alt-=" then
+      diff_files(specs)
     else
       open_files(specs, key)
     end
@@ -463,7 +503,7 @@ local function cursor_word()
   return vim.fn.expand("<cword>")
 end
 
-local EXPECT = "ctrl-q,ctrl-s,ctrl-v,ctrl-t"
+local EXPECT = "ctrl-q,ctrl-s,ctrl-v,ctrl-t,alt-="
 
 -- Build the fzf prompt for a picker, styled after the "fzfjira" script: an icon
 -- followed by the label.
@@ -553,6 +593,9 @@ local function buffers_on_select(key, selections)
       items[#items + 1] = { bufnr = b, lnum = 1, col = 1 }
     end
     to_quickfix(items, "Buffers")
+    return
+  elseif key == "alt-=" then
+    diff_buffers(bufs)
     return
   end
   for _, b in ipairs(bufs) do

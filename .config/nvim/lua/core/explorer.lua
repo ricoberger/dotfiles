@@ -393,7 +393,7 @@ local function attach(buf)
   map("n", "<m-c>", M.copy)
   map("n", "<m-n>", M.create)
   map("n", "<c-q>", M.list_marks)
-  map("n", "=", M.diff)
+  map("n", "<m-=>", M.diff)
 end
 
 -- Register the autocommands that attach the explorer to directory buffers.

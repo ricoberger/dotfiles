@@ -453,7 +453,7 @@ end)
 -- marks, "<C-s>", "<C-v>" and "<C-t>" open the marked files (or the entry under
 -- the cursor) in a split, vertical split or new tab, "<C-q>" lists all marks in
 -- the quickfix list, "<M-n>" creates a new file, "<M-d>" deletes, "<M-r>"
--- renames, "<M-m>" moves, "<M-c>" copies and "=" diffs two marked files.
+-- renames, "<M-m>" moves, "<M-c>" copies and "<M-=>" diffs two marked files.
 require("core.explorer").setup()
 
 vim.keymap.set("n", "<leader>ee", function()
