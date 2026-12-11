@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# @cmdbar.title Inbox
+# @cmdbar.subtitle Alerts, Slack, GitHub, Jira, and Rex Agents
+# @cmdbar.icon tray
+# @cmdbar.keywords inbox, alerts, slack, prs, issues, jira, agents
+
+set -euo pipefail
+
+SCRIPT="$(realpath "$0")"
+BIN_DIR="${HOME}/.local/bin"
+# shellcheck source=../lib/rex-open.sh
+source "$(dirname "$SCRIPT")/../lib/rex-open.sh"
+
+if [[ "${1:-}" == "__open" ]]; then
+  type="${2:-}" a1="${3:-}" a2="${4:-}" a3="${5:-}" a4="${6:-}"
+  case "$type" in
+    alerts)
+      open_in_rex_session "Alert: $a1" "$BIN_DIR/fzfalertmanager" view "$a1" "$a2"
+      ;;
+    prs | issues)
+      open_in_rex_session "GitHub" "$BIN_DIR/fzfgh" view "$a1"
+      ;;
+    jira)
+      open_in_rex_session "Jira: $a1" "$BIN_DIR/fzfjira" "key = $a1"
+      ;;
+    slack)
+      if [[ "$a4" == "channel" ]]; then
+        open_in_rex_session "Slack" "$BIN_DIR/fzfslack" conversation view "$a1"
+      elif [[ "$a4" == "message" ]]; then
+        open_in_rex_session "Slack" "$BIN_DIR/fzfslack" thread view "$a1" "$a2"
+      else
+        open_in_rex_session "Slack" "$BIN_DIR/fzfslack" activity view "$a3"
+      fi
+      ;;
+    agents)
+      focus_rex_agent "$a1" "$a2" "$a3" "$a4"
+      ;;
+  esac
+  exit 0
+fi
+
+if [[ "${1:-}" == "__browse" ]]; then
+  type="${2:-}" a1="${3:-}" a2="${4:-}" a3="${5:-}" a4="${6:-}"
+  "$BIN_DIR/rex-sidebar" __inbox-action browse "$type" "$a1" "$a2" "$a3" "$a4"
+  exit 0
+fi
+
+# Refresh upstream sources when explicitly requested via Cmd+R, or populate the
+# cache on first run when no inbox cache exists yet.
+if [[ "${CMDBAR_REFRESH:-}" == "1" ]]; then
+  "$BIN_DIR/rex-sidebar" __inbox-update force >/dev/null 2>&1 || true
+else
+  "$BIN_DIR/rex-sidebar" __inbox-update >/dev/null 2>&1 || true
+fi
+
+# Convert rex-sidebar's NUL-terminated inbox rows into CmdBar JSON items.
+"$BIN_DIR/rex-sidebar" __list inbox | python3 -c '
+import json, re, sys
+
+script = sys.argv[1]
+ansi_re = re.compile(r"\x1b\[([0-9;]*)m")
+
+ANSI_COLOR_MAP = {
+    "31": "red",
+    "91": "red",
+    "33": "orange",
+    "93": "yellow",
+    "32": "green",
+    "92": "green",
+    "34": "blue",
+    "94": "blue",
+    "36": "blue",
+    "96": "blue",
+    "35": "purple",
+    "95": "purple",
+    "37": "gray",
+    "90": "gray",
+}
+
+META = {
+    "alerts": ("exclamationmark.triangle", "Alert", ["alert", "alerts", "alertmanager"]),
+    "slack": ("bubble.left", "Slack", ["slack", "message", "chat"]),
+    "prs": ("arrow.triangle.pull", "PR", ["pr", "prs", "pull request", "github"]),
+    "issues": ("smallcircle.filled.circle", "Issue", ["issue", "issues", "github"]),
+    "jira": ("checklist", "Jira", ["jira", "ticket"]),
+    "agents": ("cpu", "Agent", ["agent", "agents", "pi", "rex"]),
+}
+
+raw = sys.stdin.read()
+records = [r for r in raw.split("\0") if r]
+items = []
+
+for rec in records:
+    parts = rec.split("\t", 6)
+    if len(parts) < 7:
+        continue
+    typ, item_id, a1, a2, a3, a4, display = parts
+    if typ in ("header", "info"):
+        continue
+
+    lines = display.split("\n", 1)
+    title_raw = lines[0]
+    subtitle_raw = lines[1] if len(lines) > 1 else ""
+
+    color = None
+    first_ansi = ansi_re.search(title_raw)
+    if first_ansi:
+        for code in first_ansi.group(1).split(";"):
+            if code in ANSI_COLOR_MAP:
+                color = ANSI_COLOR_MAP[code]
+                break
+
+    title_clean = ansi_re.sub("", title_raw).strip()
+    # Strip the leading Nerd Font glyph + space emitted by rex-sidebar.
+    if " " in title_clean:
+        first_tok, rest = title_clean.split(" ", 1)
+        if any(ord(ch) > 0x2500 for ch in first_tok):
+            title_clean = rest.strip()
+
+    subtitle_clean = ansi_re.sub("", subtitle_raw).strip()
+
+    icon, badge, keywords = META.get(typ, ("tray", typ.capitalize(), [typ]))
+
+    action = {
+        "type": "run",
+        "label": "Focus in Rex" if typ == "agents" else "Open in Rex",
+        "command": [script, "__open", typ, a1, a2, a3, a4],
+    }
+
+    secondary = None
+    if typ == "alerts" and a3:
+        secondary = {"type": "open", "label": "Open in Browser", "target": a3}
+    elif typ in ("prs", "issues") and a1:
+        secondary = {"type": "open", "label": "Open in Browser", "target": a1}
+    elif typ == "jira":
+        if a2:
+            secondary = {"type": "open", "label": "Open in Browser", "target": a2}
+        else:
+            secondary = {
+                "type": "run",
+                "label": "Open in Browser",
+                "command": [script, "__browse", typ, a1, a2, a3, a4],
+            }
+    elif typ == "slack":
+        secondary = {
+            "type": "run",
+            "label": "Open in Slack",
+            "command": [script, "__browse", typ, a1, a2, a3, a4],
+        }
+
+    obj = {
+        "id": item_id,
+        "title": title_clean,
+        "subtitle": subtitle_clean,
+        "icon": icon,
+        "badge": badge,
+        "keywords": keywords,
+        "action": action,
+    }
+    if color:
+        obj["iconColor"] = color
+    if secondary:
+        obj["secondaryAction"] = secondary
+
+    items.append(obj)
+
+print(json.dumps(items))
+' "$SCRIPT"

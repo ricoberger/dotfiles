@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# @cmdbar.title Jira - Assigned
+# @cmdbar.subtitle Jira tickets in project CORE
+# @cmdbar.icon checklist
+# @cmdbar.keywords jira, assigned, my tickets, core
+
+CALLER_SCRIPT="$(realpath "$0")"
+JIRA_JQL='project = CORE AND assignee = currentUser() AND statusCategory != Done AND status != Backlog ORDER BY priority DESC, updated DESC'
+# shellcheck source=../lib/jira-filter.sh
+source "$(dirname "$CALLER_SCRIPT")/../lib/jira-filter.sh"

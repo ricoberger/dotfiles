@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# @cmdbar.title Alerts
+# @cmdbar.subtitle Alerts for team-core
+# @cmdbar.icon exclamationmark.triangle
+# @cmdbar.keywords alerts, alertmanager, team-core, paging, monitoring
+
+set -euo pipefail
+
+SCRIPT="$(realpath "$0")"
+BIN_DIR="${HOME}/.local/bin"
+FILTER="${CMDBAR_ALERTS_FILTER:-team-core}"
+# shellcheck source=../lib/rex-open.sh
+source "$(dirname "$SCRIPT")/../lib/rex-open.sh"
+
+if [[ "${1:-}" == "__open" ]]; then
+  am="${2:-}" fp="${3:-}"
+  [[ -n "$am" && -n "$fp" ]] || exit 0
+  open_in_rex_session "Alert: $am" "$BIN_DIR/fzfalertmanager" view "$am" "$fp"
+  exit 0
+fi
+
+"$BIN_DIR/fzfalertmanager" __json "$FILTER" | jq -c --arg script "$SCRIPT" '
+  def sev_color($s; $silenced; $inhibited):
+    if $silenced or $inhibited then "gray"
+    elif ($s | ascii_downcase) == "critical" then "purple"
+    elif ($s | ascii_downcase) == "error" then "red"
+    elif ($s | ascii_downcase) == "warning" then "orange"
+    elif ($s | ascii_downcase) == "info" then "blue"
+    else "gray" end;
+
+  map({
+    id: ("alert:" + .alertmanager + ":" + .fingerprint),
+    title: .alertname,
+    subtitle: ([
+      (if .silenced then "silenced" elif .inhibited then "inhibited" else "" end),
+      .severity,
+      .ago,
+      .summary
+    ] | map(select(. != null and . != "")) | join(" · ")),
+    icon: "exclamationmark.triangle",
+    iconColor: sev_color(.severity // ""; .silenced // false; .inhibited // false),
+    badge: .alertmanager,
+    keywords: (["alert", .alertmanager, .severity, .fingerprint] | map(select(. != null and . != ""))),
+    action: {
+      type: "run",
+      label: "Open in Rex",
+      command: [$script, "__open", .alertmanager, .fingerprint]
+    }
+  } + (if (.source // "") != "" then {
+    secondaryAction: {
+      type: "open",
+      label: "Open in Browser",
+      target: .source
+    }
+  } else {
+    secondaryAction: {
+      type: "copy",
+      label: "Copy Fingerprint",
+      text: .fingerprint
+    }
+  } end))
+'

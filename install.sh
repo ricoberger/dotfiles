@@ -169,6 +169,9 @@ echo "\n- Copy fzftasks Configuration"
 mkdir -p ~/.config
 cp -r $(pwd)/.config/fzftasks ~/.config
 
+echo "\n- Copy CmdBar Scripts Configuration"
+cp -r $(pwd)/.config/cmdbar ~/.config
+
 # Add symlink for iCloud in the home directory
 echo "\n- Add Symlink for iCloud"
 ln -sfn ~/Library/Mobile\ Documents/com\~apple\~CloudDocs ~/iCloud

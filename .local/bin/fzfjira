@@ -273,7 +273,7 @@ emit_markdown() {
 #
 # Fetches the work items of the JQL (FZFJIRA_JQL when not passed) and prints
 # them as a JSON array of
-#   {key, summary, status, statusColor, priority, url}
+#   {key, summary, type, assignee, status, statusColor, priority, url}
 # where statusColor is the ANSI color code of the status category (e.g. "33").
 # The list mode renders its rows from it. Also used by ~/.local/bin/rex-sidebar (inbox), so keep the
 # fields stable.
@@ -308,6 +308,8 @@ if [[ "$1" == "__json" ]]; then
     map({
       key,
       summary: (.fields.summary // "-"),
+      type: (.fields.issuetype.name // ""),
+      assignee: (.fields.assignee.displayName // ""),
       status: (.fields.status.name // "-"),
       statusColor: color(.fields.status.statusCategory.colorName // "medium-gray"),
       priority: (.fields.priority.name // ""),

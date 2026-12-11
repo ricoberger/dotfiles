@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# @cmdbar.title Pull Requests
+# @cmdbar.subtitle Recent GitHub pull requests
+# @cmdbar.icon arrow.triangle.pull
+# @cmdbar.keywords prs, pr, pull requests, github, reviews
+
+set -euo pipefail
+
+SCRIPT="$(realpath "$0")"
+BIN_DIR="${HOME}/.local/bin"
+# shellcheck source=../lib/rex-open.sh
+source "$(dirname "$SCRIPT")/../lib/rex-open.sh"
+
+if [[ "${1:-}" == "__open" ]]; then
+  url="${2:-}"
+  [[ -n "$url" ]] || exit 0
+  open_in_rex_session "GitHub" "$BIN_DIR/fzfgh" view "$url"
+  exit 0
+fi
+
+USER_LOGIN="${FZFGH_USER:-ricoberger}"
+SINCE="$(date -v-14d +%F 2>/dev/null || date -d '14 days ago' +%F)"
+QUERY="archived:false is:open (review-requested:${USER_LOGIN} OR author:${USER_LOGIN}) -author:app/dependabot updated:>=${SINCE}"
+
+"$BIN_DIR/fzfgh" __json prs "$QUERY" | jq -c --arg script "$SCRIPT" '
+  def ago($ts):
+    (($ts // "") | try fromdate catch 0) as $t
+    | if $t <= 0 then ""
+      else (now - $t) as $s
+        | if $s < 60 then "now"
+          elif $s < 3600 then "\(($s / 60) | floor)m"
+          elif $s < 86400 then "\(($s / 3600) | floor)h"
+          else "\(($s / 86400) | floor)d" end
+      end;
+
+  def pr_color($state; $draft):
+    if ($state | ascii_downcase) == "merged" then "purple"
+    elif ($state | ascii_downcase) == "closed" then "red"
+    elif $draft then "gray"
+    else "green" end;
+
+  sort_by(-(((.updatedAt // .createdAt // "") | try fromdate catch 0)))
+  | map({
+    id: ("pr:" + .repo + "#" + (.number | tostring)),
+    title: ("[#" + (.number | tostring) + "] " + .title),
+    subtitle: ([.repo, .author, ago(.updatedAt // .createdAt)] | map(select(. != null and . != "")) | join(" · ")),
+    icon: "arrow.triangle.pull",
+    iconColor: pr_color(.state // "open"; .isDraft // false),
+    badge: (if .isDraft then "Draft" else (.state // "Open" | ascii_downcase | (.[0:1] | ascii_upcase) + .[1:]) end),
+    keywords: (["pr", "github", .repo, (.number | tostring), .author] | map(select(. != null and . != ""))),
+    action: {
+      type: "run",
+      label: "Open in Rex",
+      command: [$script, "__open", .url]
+    },
+    secondaryAction: {
+      type: "open",
+      label: "Open in Browser",
+      target: .url
+    }
+  })
+'

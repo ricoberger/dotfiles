@@ -577,7 +577,7 @@ fi
 #
 # Called as: fzfalertmanager __list-alerts <filter|alertmanager> <idx> <fingerprint|-> [refresh]
 # Emits TAB-separated rows: <alertmanager-idx>\t<fingerprint>\t<display>,
-# sorted by severity, then newest first. A fingerprint other than "-" limits
+# sorted newest first, then by severity. A fingerprint other than "-" limits
 # the list to that single alert (view subcommand).
 
 if [[ "$1" == "__list-alerts" ]]; then
@@ -585,7 +585,7 @@ if [[ "$1" == "__list-alerts" ]]; then
   jq_alerts '
     alerts_for($type; $idx)
     | if $fp == "-" then . else map(select(.fingerprint == $fp)) end
-    | sort_by([sevrank, -((.startsAt | epoch) // 0)])[]
+    | sort_by([-((.startsAt | epoch) // 0), sevrank])[]
     | secondary as $sum
     | [ (._am | tostring),
         .fingerprint,
@@ -857,8 +857,8 @@ fi
 #
 # Called as: fzfalertmanager __json <filter>
 #
-# Prints a JSON array of the filter's alerts, sorted by severity, then newest
-# first, of
+# Prints a JSON array of the filter's alerts, sorted newest first, then by
+# severity, of
 #   {alertmanager, fingerprint, severity, color, alertname, summary, ago,
 #    starts, source, silenced, inhibited}
 # with the alertmanager name and fingerprint for the view subcommand, the ANSI
@@ -874,7 +874,7 @@ if [[ "$LIST" == 1 ]]; then
   fi
   jq_alerts '
     [ alerts_for("filter"; $idx)
-      | sort_by([sevrank, -((.startsAt | epoch) // 0)])[]
+      | sort_by([-((.startsAt | epoch) // 0), sevrank])[]
       | { alertmanager: am.name, fingerprint, severity: severity,
           color: sevcolor, alertname: (.labels.alertname // "unknown"),
           summary: secondary, ago: (.startsAt | ago),

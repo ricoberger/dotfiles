@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# @cmdbar.title Tasks
+# @cmdbar.subtitle Tracked fzftasks items
+# @cmdbar.icon checklist.checked
+# @cmdbar.keywords tasks, fzftasks, todo, agents, pi
+
+set -euo pipefail
+
+SCRIPT="$(realpath "$0")"
+BIN_DIR="${HOME}/.local/bin"
+STATE_DIR="${FZFTASKS_STATE_DIR:-$HOME/.local/state/fzftasks}"
+DB="$STATE_DIR/fzftasks.db"
+# shellcheck source=../lib/rex-open.sh
+source "$(dirname "$SCRIPT")/../lib/rex-open.sh"
+
+if [[ "${1:-}" == "__open" ]]; then
+  key="${2:-}"
+  state="${3:-}"
+  [[ -n "$key" ]] || exit 0
+  rex_bin="$(find_rex)" || exit 1
+  export PATH="$(dirname "$rex_bin"):$PATH"
+
+  open -a Rex
+  client_json="$(rex_local_client "$rex_bin" 10)" || true
+  client_id="$(printf '%s' "$client_json" | jq -r '.client_id // empty')"
+  client_label="$(printf '%s' "$client_json" | jq -r '.info.label // empty')"
+
+  if [[ "$state" == "todo" ]]; then
+    # "todo" needs an interactive terminal for the fzftasks prompt/host picker.
+    # Kill the temporary launcher session as soon as fzftasks exits so no empty
+    # session is left behind.
+    out="$("$rex_bin" new "Tasks" -c "$HOME" --interactive --json -- "$BIN_DIR/fzftasks" start "$key")"
+    sid="$(printf '%s' "$out" | jq -r '.session_id // empty')"
+    bid="$(printf '%s' "$out" | jq -r '.initial_windows[0].block_ids[0] // empty')"
+    rex_select_local_session "$rex_bin" "$client_id" "$sid"
+    if [[ -n "$sid" && -n "$bid" ]]; then
+      (
+        "$rex_bin" wait "$bid" >/dev/null 2>&1 || true
+        "$rex_bin" kill "$sid" >/dev/null 2>&1 || true
+      ) </dev/null >/dev/null 2>&1 &
+      disown
+    fi
+  else
+    # For running/waiting/done items, fzftasks open creates or focuses the
+    # task's own Rex session directly — no wrapper session needed.
+    TERM_PROGRAM=rex \
+    REX_BLOCK=cmdbar \
+    FZFTASKS_CLIENT_LABEL="$client_label" \
+    FZFTASKS_NONINTERACTIVE=1 \
+      "$BIN_DIR/fzftasks" open "$key" >/dev/null 2>&1 || true
+  fi
+  exit 0
+fi
+
+if [[ "${CMDBAR_REFRESH:-}" == "1" ]]; then
+  "$BIN_DIR/fzftasks" __sync >/dev/null 2>&1 || true
+fi
+
+if [[ ! -f "$DB" ]]; then
+  printf '[]\n'
+  exit 0
+fi
+
+JIRA_SITE="$(sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*site:[[:space:]]*//p' "${HOME}/.config/acli/jira_config.yaml" 2>/dev/null | tr -d '"' | head -n 1 || true)"
+
+sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
+  SELECT key, title, COALESCE(repo, '') AS repo, state, COALESCE(host, '') AS host, updated_at
+  FROM items
+  WHERE deleted_at IS NULL
+  ORDER BY
+    CASE state
+      WHEN 'running' THEN 0
+      WHEN 'waiting' THEN 1
+      WHEN 'todo' THEN 2
+      WHEN 'done' THEN 3
+      ELSE 4
+    END,
+    updated_at DESC;
+" | jq -c --arg script "$SCRIPT" --arg jira_site "$JIRA_SITE" '
+  def ago($t):
+    if ($t // 0) <= 0 then ""
+    else (now - $t) as $s
+      | if $s < 60 then "now"
+        elif $s < 3600 then "\(($s / 60) | floor)m"
+        elif $s < 86400 then "\(($s / 3600) | floor)h"
+        else "\(($s / 86400) | floor)d" end
+    end;
+
+  def state_color($s):
+    {
+      running: "orange",
+      waiting: "purple",
+      todo: "gray",
+      done: "green"
+    }[$s] // "gray";
+
+  def state_icon($s):
+    {
+      running: "bolt.circle",
+      waiting: "clock",
+      todo: "circle",
+      done: "checkmark.circle"
+    }[$s] // "checklist";
+
+  def secondary_for($key):
+    if ($key | startswith("pr:")) then
+      ($key | sub("^pr:"; "") | split("#")) as $p
+      | if ($p | length) == 2 then
+          { type: "open", label: "Open in Browser", target: ("https://github.com/" + $p[0] + "/pull/" + $p[1]) }
+        else
+          { type: "copy", label: "Copy Key", text: $key }
+        end
+    elif ($key | startswith("jira:")) and $jira_site != "" then
+      { type: "open", label: "Open in Browser", target: ("https://" + $jira_site + "/browse/" + ($key | sub("^jira:"; ""))) }
+    else
+      { type: "copy", label: "Copy Key", text: $key }
+    end;
+
+  map({
+    id: .key,
+    title: .title,
+    subtitle: ([.key, .repo, .host, ago(.updated_at)] | map(select(. != null and . != "")) | join(" · ")),
+    icon: state_icon(.state),
+    iconColor: state_color(.state),
+    badge: ((.state[0:1] | ascii_upcase) + .state[1:]),
+    keywords: (["task", .state, .key, .repo, .host] | map(select(. != null and . != ""))),
+    action: {
+      type: "run",
+      label: (if .state == "todo" then "Start in Rex" else "Open in Rex" end),
+      command: [$script, "__open", .key, .state]
+    },
+    secondaryAction: secondary_for(.key)
+  })
+'

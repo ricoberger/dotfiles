@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# @cmdbar.title Jira - Backlog
+# @cmdbar.subtitle Jira tickets in project CORE
+# @cmdbar.icon checklist
+# @cmdbar.keywords jira, backlog, core, tickets
+
+CALLER_SCRIPT="$(realpath "$0")"
+JIRA_JQL='project = CORE AND status = "Backlog" AND issuetype != "Sub-Task" AND issuetype != "Epic" ORDER BY created DESC'
+# shellcheck source=../lib/jira-filter.sh
+source "$(dirname "$CALLER_SCRIPT")/../lib/jira-filter.sh"
