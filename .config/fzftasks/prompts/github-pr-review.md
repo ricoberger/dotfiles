@@ -18,15 +18,56 @@ Workspace:
   other worktrees or branches, switch, stash, reset or force anything. The only
   allowed change is the workspace update in rule 3.
 
+Live rollout and health verification (when applicable):
+
+- When the pull request modifies Kubernetes manifests, Helm charts/releases,
+  GitOps resources (e.g. Flux `Kustomization`/`HelmRelease`), or observability
+  config (alerts/SLOs) for deployed workloads, use the `sre-kubernetes` and
+  `sre-grafana` skills (strictly read-only) in addition to reviewing the diff.
+- Resolve affected cluster(s) and namespace(s) from the changed paths, manifests
+  and repository conventions, matching them against available kubeconfig
+  contexts (`kubectl config get-contexts -o name`) and `$GRAFANA_INSTANCES` (or
+  a Grafana Kubernetes datasource if no context matches). Always pass
+  `--context` explicitly to every `kubectl` call; never rely on or change the
+  current context. Do not guess targets and do not stop the review to ask for
+  cluster or Grafana access — if a target cannot be resolved unambiguously or
+  reached, record why and continue the review.
+- With `sre-kubernetes`, check whether the PR's changes are already rolled out
+  or reconciled in the affected cluster(s) (reconciliation status, deployed
+  revision/chart/image vs. the PR). Verify every resource kind touched or
+  referenced by the PR — not just pods and warning events, but also each
+  resource's status/conditions and that cross-resource references actually bind
+  (e.g. `Kustomization`/`HelmRelease` reconciled, `HTTPRoute`/`Ingress` accepted
+  and programmed with live backend endpoints, `VPA`/`HPA`/`ScaledObject`
+  `targetRef` matching the workload, `PDB`/secrets/certificates/PVCs ready).
+  When the PR updates an operator, controller, CRD or shared component, also
+  inspect the CustomResources or dependent objects it manages across namespaces
+  (status/conditions, reconciliation errors, warning events). If the change is
+  not yet rolled out (e.g. an unmerged PR on a cluster tracking the default
+  branch), state that clearly and note any relevant baseline state on the
+  affected resources.
+- With `sre-grafana`, check service health and observability for the affected
+  workload/namespace (metrics such as error rate, latency/availability,
+  restarts/OOMKills and resource usage vs. requests/limits, recent error logs,
+  and firing alerts — plus controller logs and reconciliation error metrics when
+  an operator/controller is updated). When the PR changes requests/limits,
+  autoscaling or alerts/SLOs, cross-check them against live metrics/queries
+  where possible.
+- Feed verified live findings into the draft review comments where relevant,
+  clearly distinguishing diff issues from live runtime observations.
+
 Rules for this run:
 
 1. Follow the skill in order. Stop at its FIRST question (e.g. a merged or
    closed pull request, the overview question) and present everything prepared
    so far. Do not answer it yourself and do not continue past it; state the
    exact question.
-2. This run is DRAFT-ONLY: keep the review comments in the report. Never create
-   pending reviews, post reviews, comments or replies, resolve threads or change
-   anything on GitHub.
+2. This run is DRAFT-ONLY and READ-ONLY outside the allowed workspace update:
+   keep the review comments in the report. Never create pending reviews, post
+   reviews, comments or replies, resolve threads or change anything on GitHub.
+   Never mutate Kubernetes or Grafana state (no `kubectl`, `helm` or `flux`
+   writes, no `exec`, no `kubectl config use-context`, no silences or
+   Grafana/Alertmanager writes).
 3. The details below are a snapshot. Refresh the pull request state, base and
    head refs and `headRefOid` before the analysis. Verify that `HEAD` of the
    workspace equals `headRefOid`. If not (new commits or a force-push), update
@@ -54,7 +95,9 @@ Rules for this run:
 
 Finish with the skill's draft (comments and overall message), the pull request
 URL, the reviewed head SHA, the workspace path, checks read or skipped with
-reasons, and the open question or next step.
+reasons, live rollout and health verification findings (clusters/Grafana
+instances checked, deployed revision vs. PR, resource and service health, or why
+skipped), and the open question or next step.
 
 Pull request details:
 
