@@ -768,7 +768,7 @@ render_prompt() {
 # configured.
 choose_host() {
   local key="$1" hosts_json rows sel chosen status
-  if [[ -z "$FZFTASKS_SYNC_URL" ]] || ! command -v rex >/dev/null 2>&1; then
+  if [[ -n "${FZFTASKS_NONINTERACTIVE:-}" || -z "$FZFTASKS_SYNC_URL" ]] || ! command -v rex >/dev/null 2>&1; then
     printf '%s' "$FZFTASKS_HOST"
     return 0
   fi
@@ -815,12 +815,14 @@ choose_host() {
 }
 
 cmd_start() {
-  local key="" title="" repo="" repo_given=0 details_stdin=0 cwd="" target_host="" kind state tmp tpl host
+  local key="" title="" repo="" repo_given=0 details_stdin=0 cwd="" target_host="" prompt_arg="" kind state tmp tpl host
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --cwd) cwd="$PWD"; shift ;;
       --host=*) target_host="${1#*=}"; shift ;;
       --host) target_host="$2"; shift 2 ;;
+      --prompt=*) prompt_arg="${1#*=}"; shift ;;
+      --prompt) prompt_arg="$2"; shift 2 ;;
       --title=*) title="${1#*=}"; shift ;;
       --title) title="$2"; shift 2 ;;
       --repo=*) repo="${1#*=}"; repo_given=1; shift ;;
@@ -836,6 +838,27 @@ cmd_start() {
     esac
   done
   [[ -n "$key" ]] || die "start: missing key"
+
+  resolve_prompt_arg() {
+    local arg="$1" prefix="" rest
+    if [[ "$arg" == track || "$arg" == open ]]; then
+      printf '%s\n' "$arg"
+      return 0
+    fi
+    if [[ "$arg" == foreground:* ]]; then
+      prefix="foreground:"
+      rest="${arg#foreground:}"
+    else
+      rest="$arg"
+    fi
+    if [[ -f "$rest" ]]; then
+      printf '%s%s\n' "$prefix" "$rest"
+    elif [[ -f "$PROMPTS/$rest.md" ]]; then
+      printf '%s%s\n' "$prefix" "$PROMPTS/$rest.md"
+    else
+      fail "Unknown prompt: $arg"
+    fi
+  }
 
   kind="$(kind_of "$key")"
   case "$kind" in
@@ -861,7 +884,11 @@ cmd_start() {
       return
       ;;
     todo)
-      tpl="$(choose_prompt "$key" 0)" || return 0
+      if [[ -n "$prompt_arg" ]]; then
+        tpl="$(resolve_prompt_arg "$prompt_arg")" || return 1
+      else
+        tpl="$(choose_prompt "$key" 0)" || return 0
+      fi
       host="$(item_field "$key" host)"
       if [[ -z "$host" ]]; then
         host="${target_host:-$(choose_host "$key")}" || return 0
@@ -899,7 +926,12 @@ cmd_start() {
           return 0
         fi
       fi
-      if ! tpl="$(choose_prompt "$key" 1)"; then
+      if [[ -n "$prompt_arg" ]]; then
+        if ! tpl="$(resolve_prompt_arg "$prompt_arg")"; then
+          rm -f "$tmp"
+          return 1
+        fi
+      elif ! tpl="$(choose_prompt "$key" 1)"; then
         rm -f "$tmp"
         return 0
       fi
@@ -991,6 +1023,10 @@ rex_type_command() {
 # currently showing $REX_BLOCK, so cross-host session.select can target the same
 # client on another Rex server.
 rex_client_label() {
+  if [[ -n "${FZFTASKS_CLIENT_LABEL:-}" ]]; then
+    printf '%s' "$FZFTASKS_CLIENT_LABEL"
+    return 0
+  fi
   in_rex || return 0
   local owner
   owner="$(rex block ls -s "$REX_BLOCK" --json 2>/dev/null |

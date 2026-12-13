@@ -9,9 +9,48 @@ set -euo pipefail
 SCRIPT="$(realpath "$0")"
 BIN_DIR="${HOME}/.local/bin"
 STATE_DIR="${FZFTASKS_STATE_DIR:-$HOME/.local/state/fzftasks}"
+CONFIG_DIR="${FZFTASKS_CONFIG_DIR:-$HOME/.config/fzftasks}"
+GITHUB_DIR="${FZFTASKS_GITHUB_DIR:-$HOME/Documents/GitHub}"
+LOCAL_HOST="${FZFTASKS_HOST:-$(scutil --get LocalHostName 2>/dev/null || hostname -s)}"
 DB="$STATE_DIR/fzftasks.db"
 # shellcheck source=../lib/rex-open.sh
 source "$(dirname "$SCRIPT")/../lib/rex-open.sh"
+
+if [[ "${1:-}" == "__create" ]]; then
+  payload="$(cat)"
+  title="$(printf '%s' "$payload" | jq -r '(.title // "") | gsub("^\\s+|\\s+$"; "")')"
+  if [[ -z "$title" ]]; then
+    echo "Title is required." >&2
+    exit 1
+  fi
+  repo="$(printf '%s' "$payload" | jq -r '.repo // ""')"
+  prompt="$(printf '%s' "$payload" | jq -r '.prompt // "track"')"
+  host="$(printf '%s' "$payload" | jq -r '.host // ""')"
+  [[ -n "$host" ]] || host="$LOCAL_HOST"
+  details="$(printf '%s' "$payload" | jq -r '.details // ""')"
+
+  slug="$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]' | sed -e 's/[^a-z0-9][^a-z0-9]*/-/g' -e 's/^-//' | cut -c1-40 | sed 's/-*$//')"
+  key="adhoc:$(date +%Y%m%d-%H%M%S)${slug:+-$slug}"
+
+  args=("$key" --title "$title" --repo "$repo" --prompt "$prompt" --host "$host" --details -)
+
+  if [[ "$prompt" == "open" || "$prompt" == foreground:* ]]; then
+    rex_bin="$(find_rex)" || exit 1
+    export PATH="$(dirname "$rex_bin"):$PATH"
+    open -a Rex
+    client_json="$(rex_local_client "$rex_bin" 10)" || true
+    client_label="$(printf '%s' "$client_json" | jq -r '.info.label // empty')"
+    printf '%s\n' "$details" | \
+      TERM_PROGRAM=rex \
+      REX_BLOCK=cmdbar \
+      FZFTASKS_CLIENT_LABEL="$client_label" \
+      FZFTASKS_NONINTERACTIVE=1 \
+      "$BIN_DIR/fzftasks" start "${args[@]}" >/dev/null
+  else
+    printf '%s\n' "$details" | "$BIN_DIR/fzftasks" start "${args[@]}" >/dev/null
+  fi
+  exit 0
+fi
 
 if [[ "${1:-}" == "__open" ]]; then
   key="${2:-}"
@@ -56,14 +95,79 @@ if [[ "${CMDBAR_REFRESH:-}" == "1" ]]; then
   "$BIN_DIR/fzftasks" __sync >/dev/null 2>&1 || true
 fi
 
+REPOS_JSON="$(
+  {
+    printf '\tNone\n'
+    if [[ -d "$GITHUB_DIR" ]]; then
+      find "$GITHUB_DIR" -mindepth 2 -maxdepth 2 -type d 2>/dev/null \
+        | sort \
+        | while IFS= read -r d; do
+            rel="${d#"$GITHUB_DIR"/}"
+            printf '%s\t%s\n' "$rel" "$rel"
+          done
+    fi
+  } | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | { id: .[0], title: .[1] })'
+)"
+
+PROMPTS_JSON="$(
+  {
+    printf 'track\tTrack\n'
+    printf 'open\tOpen\n'
+    if [[ -d "$CONFIG_DIR/prompts" ]]; then
+      for f in "$CONFIG_DIR/prompts"/*.md; do
+        [[ -f "$f" ]] || continue
+        ptitle="$(awk 'NR == 1 && $0 == "---" { fm = 1; next } fm && $0 == "---" { exit } fm && /^title:/ { sub(/^title:[[:space:]]*/, ""); gsub(/^["'"'"']|["'"'"']$/, ""); print; exit }' "$f")"
+        [[ -n "$ptitle" ]] || ptitle="$(basename "$f" .md)"
+        printf '%s\t%s\n' "$f" "$ptitle"
+      done
+    fi
+  } | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | { id: .[0], title: .[1] })'
+)"
+
+HOSTS_JSON="$(
+  {
+    printf '%s\t%s (local)\n' "$LOCAL_HOST" "$LOCAL_HOST"
+    rex_bin="$(find_rex 2>/dev/null || true)"
+    if [[ -n "${FZFTASKS_SYNC_URL:-}" && -n "$rex_bin" ]]; then
+      "$rex_bin" hosts list --json 2>/dev/null \
+        | jq -r --arg local "$LOCAL_HOST" '.hosts[]?.host.label // empty | select(. != "" and . != $local) | "\(.)\t\(.)"' \
+        || true
+    fi
+  } | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | { id: .[0], title: .[1] })'
+)"
+
+FORM_JSON="$(
+  jq -nc \
+    --arg script "$SCRIPT" \
+    --arg local_host "$LOCAL_HOST" \
+    --argjson repos "$REPOS_JSON" \
+    --argjson prompts "$PROMPTS_JSON" \
+    --argjson hosts "$HOSTS_JSON" '
+    {
+      title: "New Task",
+      submitLabel: "Create",
+      command: [$script, "__create"],
+      fields: ([
+        { id: "title", label: "Title", type: "text" },
+        { id: "repo", label: "Repository", type: "select", defaultValue: "", options: $repos },
+        { id: "prompt", label: "Action", type: "select", defaultValue: "track", options: $prompts }
+      ] + (if ($hosts | length) > 1 then [
+        { id: "host", label: "Host", type: "select", defaultValue: $local_host, options: $hosts }
+      ] else [] end) + [
+        { id: "details", label: "Details", type: "textarea" }
+      ])
+    }
+  '
+)"
+
 if [[ ! -f "$DB" ]]; then
-  printf '{"items":[]}\n'
+  jq -nc --argjson form "$FORM_JSON" '{ form: $form, items: [] }'
   exit 0
 fi
 
 JIRA_SITE="$(sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*site:[[:space:]]*//p' "${HOME}/.config/acli/jira_config.yaml" 2>/dev/null | tr -d '"' | head -n 1 || true)"
 
-sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
+ROWS_JSON="$(sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
   SELECT key, title, COALESCE(repo, '') AS repo, state, COALESCE(host, '') AS host, updated_at
   FROM items
   WHERE deleted_at IS NULL
@@ -76,7 +180,13 @@ sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
       ELSE 4
     END,
     updated_at DESC;
-" | jq -c --arg script "$SCRIPT" --arg jira_site "$JIRA_SITE" '
+")"
+[[ -n "$ROWS_JSON" ]] || ROWS_JSON="[]"
+
+printf '%s' "$ROWS_JSON" | jq -c \
+  --arg script "$SCRIPT" \
+  --arg jira_site "$JIRA_SITE" \
+  --argjson form "$FORM_JSON" '
   def ago($t):
     if ($t // 0) <= 0 then ""
     else (now - $t) as $s
@@ -124,6 +234,7 @@ sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
       { id: "todo", title: "Todo" },
       { id: "done", title: "Done" }
     ],
+    form: $form,
     items: map({
       id: .key,
       title: .title,
