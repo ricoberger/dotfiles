@@ -3,6 +3,7 @@
 # @cmdbar.subtitle Alerts, Slack, GitHub, Jira, and Rex Agents
 # @cmdbar.icon tray
 # @cmdbar.keywords inbox, alerts, slack, prs, issues, jira, agents
+# @cmdbar.menubar true
 
 set -euo pipefail
 
@@ -78,17 +79,18 @@ ANSI_COLOR_MAP = {
 }
 
 META = {
-    "alerts": ("exclamationmark.triangle", "Alert", ["alert", "alerts", "alertmanager"]),
-    "slack": ("bubble.left", "Slack", ["slack", "message", "chat"]),
-    "prs": ("arrow.triangle.pull", "PR", ["pr", "prs", "pull request", "github"]),
-    "issues": ("smallcircle.filled.circle", "Issue", ["issue", "issues", "github"]),
-    "jira": ("checklist", "Jira", ["jira", "ticket"]),
-    "agents": ("cpu", "Agent", ["agent", "agents", "pi", "rex"]),
+    "alerts": ("exclamationmark.triangle", "Alert", "Alerts", ["alert", "alerts", "alertmanager"]),
+    "slack": ("bubble.left", "Slack", "Slack", ["slack", "message", "chat"]),
+    "prs": ("arrow.triangle.pull", "PR", "PRs", ["pr", "prs", "pull request", "github"]),
+    "issues": ("smallcircle.filled.circle", "Issue", "Issues", ["issue", "issues", "github"]),
+    "jira": ("checklist", "Jira", "Jira", ["jira", "ticket"]),
+    "agents": ("cpu", "Agent", "Agents", ["agent", "agents", "pi", "rex"]),
 }
 
 raw = sys.stdin.read()
 records = [r for r in raw.split("\0") if r]
 items = []
+seen_types = set()
 
 for rec in records:
     parts = rec.split("\t", 6)
@@ -119,7 +121,9 @@ for rec in records:
 
     subtitle_clean = ansi_re.sub("", subtitle_raw).strip()
 
-    icon, badge, keywords = META.get(typ, ("tray", typ.capitalize(), [typ]))
+    icon, badge, _, keywords = META.get(typ, ("tray", typ.capitalize(), typ.capitalize(), [typ]))
+
+    seen_types.add(typ)
 
     action = {
         "type": "run",
@@ -154,6 +158,7 @@ for rec in records:
         "subtitle": subtitle_clean,
         "icon": icon,
         "badge": badge,
+        "filter": typ,
         "keywords": keywords,
         "action": action,
     }
@@ -164,5 +169,14 @@ for rec in records:
 
     items.append(obj)
 
-print(json.dumps(items))
+type_filters = [
+    {"id": t, "title": META[t][2] if t in META else t.capitalize()}
+    for t in seen_types
+]
+type_filters.sort(key=lambda f: f["title"].lower())
+filters = []
+if len(type_filters) > 1:
+    filters = [{"id": "all", "title": "All", "all": True}] + type_filters
+
+print(json.dumps({"filters": filters, "items": items}))
 ' "$SCRIPT"

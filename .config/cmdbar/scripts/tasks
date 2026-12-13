@@ -57,7 +57,7 @@ if [[ "${CMDBAR_REFRESH:-}" == "1" ]]; then
 fi
 
 if [[ ! -f "$DB" ]]; then
-  printf '[]\n'
+  printf '{"items":[]}\n'
   exit 0
 fi
 
@@ -116,19 +116,29 @@ sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
       { type: "copy", label: "Copy Key", text: $key }
     end;
 
-  map({
-    id: .key,
-    title: .title,
-    subtitle: ([.key, .repo, .host, ago(.updated_at)] | map(select(. != null and . != "")) | join(" · ")),
-    icon: state_icon(.state),
-    iconColor: state_color(.state),
-    badge: ((.state[0:1] | ascii_upcase) + .state[1:]),
-    keywords: (["task", .state, .key, .repo, .host] | map(select(. != null and . != ""))),
-    action: {
-      type: "run",
-      label: (if .state == "todo" then "Start in Rex" else "Open in Rex" end),
-      command: [$script, "__open", .key, .state]
-    },
-    secondaryAction: secondary_for(.key)
-  })
+  {
+    filters: [
+      { id: "all", title: "All", all: true },
+      { id: "running", title: "Running" },
+      { id: "waiting", title: "Waiting" },
+      { id: "todo", title: "Todo" },
+      { id: "done", title: "Done" }
+    ],
+    items: map({
+      id: .key,
+      title: .title,
+      subtitle: ([.key, .repo, .host, ago(.updated_at)] | map(select(. != null and . != "")) | join(" · ")),
+      icon: state_icon(.state),
+      iconColor: state_color(.state),
+      badge: ((.state[0:1] | ascii_upcase) + .state[1:]),
+      filter: .state,
+      keywords: (["task", .state, .key, .repo, .host] | map(select(. != null and . != ""))),
+      action: {
+        type: "run",
+        label: (if .state == "todo" then "Start in Rex" else "Open in Rex" end),
+        command: [$script, "__open", .key, .state]
+      },
+      secondaryAction: secondary_for(.key)
+    })
+  }
 '

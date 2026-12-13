@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# @cmdbar.title Jira
+# @cmdbar.subtitle Jira tickets
+# @cmdbar.icon checklist
+# @cmdbar.keywords jira, board, assigned, backlog, tickets, issues, core
+
+set -euo pipefail
+
+SCRIPT="$(realpath "$0")"
+BIN_DIR="${HOME}/.local/bin"
+# shellcheck source=../lib/rex-open.sh
+source "$(dirname "$SCRIPT")/../lib/rex-open.sh"
+
+if [[ "${1:-}" == "__open" ]]; then
+  key="${2:-}"
+  [[ -n "$key" ]] || exit 0
+  open_in_rex_session "Jira: $key" "$BIN_DIR/fzfjira" "key = $key"
+  exit 0
+fi
+
+DEFAULT_FILTERS=(
+  'Assigned|project = CORE AND assignee = currentUser() AND statusCategory != Done AND status != Backlog ORDER BY priority DESC, updated DESC'
+  'Board|project = CORE AND statusCategory != Done AND status != "Backlog" AND issuetype != "Sub-Task" AND issuetype != "Epic" ORDER BY updated DESC'
+  'Backlog|project = CORE AND status = "Backlog" AND issuetype != "Sub-Task" AND issuetype != "Epic" ORDER BY created DESC'
+)
+
+RAW_FILTERS=()
+if [[ -n "${FZFJIRA_FILTERS:-}" ]]; then
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && RAW_FILTERS+=("$line")
+  done <<< "$FZFJIRA_FILTERS"
+else
+  RAW_FILTERS=("${DEFAULT_FILTERS[@]}")
+fi
+
+FILTER_NAMES=()
+FILTER_JQLS=()
+for entry in "${RAW_FILTERS[@]}"; do
+  name="${entry%%|*}"
+  jql="${entry#*|}"
+  [[ -n "$name" && -n "$jql" ]] || continue
+  FILTER_NAMES+=("$name")
+  FILTER_JQLS+=("$jql")
+done
+
+SELECTED_FILTER="${CMDBAR_FILTER:-${FILTER_NAMES[0]}}"
+JQL=""
+for i in "${!FILTER_NAMES[@]}"; do
+  if [[ "${FILTER_NAMES[$i]}" == "$SELECTED_FILTER" ]]; then
+    JQL="${FILTER_JQLS[$i]}"
+    break
+  fi
+done
+if [[ -z "$JQL" ]]; then
+  SELECTED_FILTER="${FILTER_NAMES[0]}"
+  JQL="${FILTER_JQLS[0]}"
+fi
+
+FILTERS_JSON="$(
+  printf '%s\n' "${FILTER_NAMES[@]}" \
+    | jq -Rsc 'split("\n") | map(select(length > 0) | { id: ., title: . })'
+)"
+
+"$BIN_DIR/fzfjira" __json "$JQL" | jq -c \
+  --arg script "$SCRIPT" \
+  --arg filter "$SELECTED_FILTER" \
+  --argjson filters "$FILTERS_JSON" '
+  def color_map($c):
+    {
+      "31": "red",
+      "32": "green",
+      "33": "orange",
+      "34": "blue",
+      "35": "purple",
+      "37": "gray"
+    }[$c] // "gray";
+
+  {
+    filterMode: "script",
+    selectedFilter: $filter,
+    filters: $filters,
+    items: map({
+      id: ("jira:" + .key),
+      title: ("[" + .key + "] " + .summary),
+      subtitle: ([.type, .priority, .assignee] | map(select(. != null and . != "")) | join(" · ")),
+      icon: "checklist",
+      iconColor: color_map(.statusColor),
+      badge: .status,
+      keywords: (["jira", .key, .type, .assignee, .status, .priority] | map(select(. != null and . != ""))),
+      action: {
+        type: "run",
+        label: "Open in Rex",
+        command: [$script, "__open", .key]
+      }
+    } + (if (.url // "") != "" then {
+      secondaryAction: {
+        type: "open",
+        label: "Open in Browser",
+        target: .url
+      }
+    } else {
+      secondaryAction: {
+        type: "copy",
+        label: "Copy Key",
+        text: .key
+      }
+    } end))
+  }
+'

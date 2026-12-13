@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# @cmdbar.title Cheat Sheets
+# @cmdbar.subtitle Search personal cheat sheets
+# @cmdbar.icon book.closed
+# @cmdbar.keywords cheat, cheats, cheatsheet, cheatsheets, reference, shortcuts, commands
+
+set -euo pipefail
+
+CHEAT_SHEETS_DIR="${CHEAT_SHEETS_DIR:-$HOME/Documents/GitHub/ricoberger/ricoberger/cheat-sheets}"
+SHEETS=(fzf gh git macos vim)
+
+shopt -s nullglob
+files=()
+for sheet in "${SHEETS[@]}"; do
+  files+=("$CHEAT_SHEETS_DIR/$sheet"/*.yaml "$CHEAT_SHEETS_DIR/$sheet"/*.yml)
+done
+shopt -u nullglob
+
+if [[ ${#files[@]} -eq 0 ]]; then
+  printf '{"items":[]}\n'
+  exit 0
+fi
+
+yq e -o=json '. + {"__file": filename}' "${files[@]}" | jq -sc '
+  def sheet_meta($slug):
+    {
+      fzf:   { icon: "magnifyingglass", color: "blue" },
+      gh:    { icon: "arrow.triangle.pull", color: "purple" },
+      git:   { icon: "arrow.triangle.branch", color: "orange" },
+      macos: { icon: "command", color: "gray" },
+      vim:   { icon: "chevron.left.forwardslash.chevron.right", color: "green" }
+    }[$slug] // { icon: "book.closed", color: "blue" };
+
+  def clean_md:
+    gsub("!\\[[^\\]]*\\]\\([^)]*\\)"; "")
+    | gsub("\\[(?<l>[^\\]]+)\\]\\([^)]+\\)"; "\(.l)")
+    | gsub("\\*\\*(?<b>[^*]+)\\*\\*"; "\(.b)")
+    | gsub("` +(?<c>`+) +`"; "\(.c)")
+    | gsub("`(?<c>[^`]+)`"; "\(.c)")
+    | gsub("\\s+"; " ")
+    | gsub("^ | $"; "");
+
+  def split_entry:
+    gsub("^\\s+|\\s+$"; "") as $s
+    | if ($s | contains("\n")) and (($s | test("^`")) | not) then
+        { left: null, right: $s }
+      else
+        ($s | gsub("\\s+"; " ")) as $one
+        | (
+            $one | capture("^(?<left>(?:` +`+ +`|`[^`]+`|[^`-]|-(?! ))+?)(?: - |(?<=`)- )(?<right>.+)$")
+          ) // { left: null, right: $one }
+      end;
+
+  def skip_text:
+    (. == "") or (ascii_downcase | startswith("download cheat sheet as"));
+
+  def dedup_ci:
+    reduce .[] as $x (
+      { seen: {}, out: [] };
+      ($x | gsub("^\\s+|\\s+$"; "")) as $t
+      | ($t | ascii_downcase) as $k
+      | if $t != "" and (.seen[$k] | not) then
+          .seen[$k] = true | .out += [$t]
+        else . end
+    ) | .out;
+
+  (
+    [
+      .[]
+      | (.__file | split("/") | .[-2] | ascii_downcase) as $slug
+      | {
+          id: $slug,
+          title: ((.title // $slug) | tostring | gsub("^\\s+|\\s+$"; ""))
+        }
+    ]
+    | unique_by(.id)
+    | sort_by(.title | ascii_downcase)
+  ) as $sheet_filters
+  | {
+    filters: $sheet_filters,
+    items: [
+      .[]
+      | .__file as $file
+      | ($file | split("/") | .[-2] | ascii_downcase) as $slug
+      | ((.title // $slug) | tostring | gsub("^\\s+|\\s+$"; "")) as $sheet_title
+      | ((.keywords // []) | map(tostring | gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $sheet_kw
+      | sheet_meta($slug) as $meta
+      | [
+          (.pages // [])[]
+          | ((.title // "") | tostring | gsub("^\\s+|\\s+$"; "")) as $page_title
+          | (.sections // [])[]
+          | ((.title // "") | tostring | gsub("^\\s+|\\s+$"; "")) as $sec_title
+          | (.items // [])[]
+          | select(type == "string")
+          | split_entry as $parts
+          | select($parts.left != null)
+          | ($parts.left | clean_md) as $title
+          | ($parts.right | clean_md) as $desc
+          | select((($title | skip_text) and ($desc | skip_text)) | not)
+          | select($desc != "")
+          | {
+              title: $title,
+              subtitle: $desc,
+              icon: $meta.icon,
+              iconColor: $meta.color,
+              badge: (if $sec_title != "" then $sec_title else $sheet_title end),
+              filter: $slug,
+              keywords: ([$slug, $sheet_title, $page_title, $sec_title] + $sheet_kw | dedup_ci),
+              action: {
+                type: "copy",
+                text: $title
+              }
+            }
+        ]
+      | to_entries[]
+      | .value + { id: "cheat:\($slug):\(.key + 1)" }
+    ]
+  }
+'

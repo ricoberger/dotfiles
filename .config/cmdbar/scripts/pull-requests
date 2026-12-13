@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # @cmdbar.title Pull Requests
-# @cmdbar.subtitle Recent GitHub pull requests
+# @cmdbar.subtitle GitHub pull requests
 # @cmdbar.icon arrow.triangle.pull
 # @cmdbar.keywords prs, pr, pull requests, github, reviews
 
@@ -20,9 +20,57 @@ fi
 
 USER_LOGIN="${FZFGH_USER:-ricoberger}"
 SINCE="$(date -v-14d +%F 2>/dev/null || date -d '14 days ago' +%F)"
-QUERY="archived:false is:open (review-requested:${USER_LOGIN} OR author:${USER_LOGIN}) -author:app/dependabot updated:>=${SINCE}"
 
-"$BIN_DIR/fzfgh" __json prs "$QUERY" | jq -c --arg script "$SCRIPT" '
+DEFAULT_FILTERS=(
+  "Recent|archived:false is:open (review-requested:${USER_LOGIN} OR author:${USER_LOGIN}) -author:app/dependabot updated:>=${SINCE}"
+  "Involves|archived:false is:open involves:${USER_LOGIN}"
+  "Created|archived:false is:open author:${USER_LOGIN}"
+  "Assigned|archived:false is:open assignee:${USER_LOGIN}"
+  "Mentions|archived:false is:open mentions:${USER_LOGIN}"
+  "Review Requested|archived:false is:open review-requested:${USER_LOGIN}"
+)
+
+RAW_FILTERS=()
+if [[ -n "${FZFGH_PR_FILTERS:-}" ]]; then
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && RAW_FILTERS+=("$line")
+  done <<< "$FZFGH_PR_FILTERS"
+else
+  RAW_FILTERS=("${DEFAULT_FILTERS[@]}")
+fi
+
+FILTER_NAMES=()
+FILTER_QUERIES=()
+for entry in "${RAW_FILTERS[@]}"; do
+  name="${entry%%|*}"
+  query="${entry#*|}"
+  [[ -n "$name" && -n "$query" ]] || continue
+  FILTER_NAMES+=("$name")
+  FILTER_QUERIES+=("$query")
+done
+
+SELECTED_FILTER="${CMDBAR_FILTER:-${FILTER_NAMES[0]}}"
+QUERY=""
+for i in "${!FILTER_NAMES[@]}"; do
+  if [[ "${FILTER_NAMES[$i]}" == "$SELECTED_FILTER" ]]; then
+    QUERY="${FILTER_QUERIES[$i]}"
+    break
+  fi
+done
+if [[ -z "$QUERY" ]]; then
+  SELECTED_FILTER="${FILTER_NAMES[0]}"
+  QUERY="${FILTER_QUERIES[0]}"
+fi
+
+FILTERS_JSON="$(
+  printf '%s\n' "${FILTER_NAMES[@]}" \
+    | jq -Rsc 'split("\n") | map(select(length > 0) | { id: ., title: . })'
+)"
+
+"$BIN_DIR/fzfgh" __json prs "$QUERY" | jq -c \
+  --arg script "$SCRIPT" \
+  --arg filter "$SELECTED_FILTER" \
+  --argjson filters "$FILTERS_JSON" '
   def ago($ts):
     (($ts // "") | try fromdate catch 0) as $t
     | if $t <= 0 then ""
@@ -39,24 +87,31 @@ QUERY="archived:false is:open (review-requested:${USER_LOGIN} OR author:${USER_L
     elif $draft then "gray"
     else "green" end;
 
-  sort_by(-(((.updatedAt // .createdAt // "") | try fromdate catch 0)))
-  | map({
-    id: ("pr:" + .repo + "#" + (.number | tostring)),
-    title: ("[#" + (.number | tostring) + "] " + .title),
-    subtitle: ([.repo, .author, ago(.updatedAt // .createdAt)] | map(select(. != null and . != "")) | join(" · ")),
-    icon: "arrow.triangle.pull",
-    iconColor: pr_color(.state // "open"; .isDraft // false),
-    badge: (if .isDraft then "Draft" else (.state // "Open" | ascii_downcase | (.[0:1] | ascii_upcase) + .[1:]) end),
-    keywords: (["pr", "github", .repo, (.number | tostring), .author] | map(select(. != null and . != ""))),
-    action: {
-      type: "run",
-      label: "Open in Rex",
-      command: [$script, "__open", .url]
-    },
-    secondaryAction: {
-      type: "open",
-      label: "Open in Browser",
-      target: .url
-    }
-  })
+  {
+    filterMode: "script",
+    selectedFilter: $filter,
+    filters: $filters,
+    items: (
+      sort_by(-(((.updatedAt // .createdAt // "") | try fromdate catch 0)))
+      | map({
+        id: ("pr:" + .repo + "#" + (.number | tostring)),
+        title: ("[#" + (.number | tostring) + "] " + .title),
+        subtitle: ([.repo, .author, ago(.updatedAt // .createdAt)] | map(select(. != null and . != "")) | join(" · ")),
+        icon: "arrow.triangle.pull",
+        iconColor: pr_color(.state // "open"; .isDraft // false),
+        badge: (if .isDraft then "Draft" else (.state // "Open" | ascii_downcase | (.[0:1] | ascii_upcase) + .[1:]) end),
+        keywords: (["pr", "github", .repo, (.number | tostring), .author] | map(select(. != null and . != ""))),
+        action: {
+          type: "run",
+          label: "Open in Rex",
+          command: [$script, "__open", .url]
+        },
+        secondaryAction: {
+          type: "open",
+          label: "Open in Browser",
+          target: .url
+        }
+      })
+    )
+  }
 '
