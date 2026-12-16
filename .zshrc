@@ -41,9 +41,9 @@ fi
 # export CLOUDFLARE_BROWSER_RUN_ACCOUNT_ID=
 # export CLOUDFLARE_BROWSER_RUN_API_TOKEN=
 #
-# # LangSearch API key, which is used by the pi "web_search" tool, see
-# # https://langsearch.com
-# export LANGSEARCH_API_KEY=
+# # Brave Search API key, which is used by the pi/MCP "web_search" tool, see
+# # https://api-dashboard.search.brave.com/app/keys
+# export BRAVE_SEARCH_API_KEY=
 #
 # # Vault settings
 # export VAULT_ADDR=

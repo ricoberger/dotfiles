@@ -1,12 +1,17 @@
 {
-  "name": "pi-extension-web-fetch",
+  "name": "pi-extension-web-tools",
   "private": true,
   "type": "module",
+  "bin": {
+    "web-tools-mcp": "./mcp.ts"
+  },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
     "@mozilla/readability": "^0.6.0",
     "linkedom": "^0.18.13",
     "turndown": "^7.2.4",
-    "turndown-plugin-gfm": "^1.0.2"
+    "turndown-plugin-gfm": "^1.0.2",
+    "zod": "^3.25.76"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
