@@ -45,14 +45,23 @@ end
 
 -- Build the search pattern for the current context: the word under the cursor
 -- in Normal mode or a literal (very-nomagic) match of the Visual selection.
+-- Returns nil when there is nothing to match.
 local function search_pattern()
   local mode = vim.fn.mode()
   if mode == "v" or mode == "V" or mode == "\22" then
     local region =
       vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = mode })
-    return "\\V" .. vim.fn.escape(table.concat(region, "\n"), "\\")
+    local text = table.concat(region, "\n")
+    if text == "" then
+      return nil
+    end
+    return "\\V" .. vim.fn.escape(text, "\\")
   end
-  return "\\<" .. vim.fn.expand("<cword>") .. "\\>"
+  local word = vim.fn.expand("<cword>")
+  if word == "" then
+    return nil
+  end
+  return "\\V\\<" .. vim.fn.escape(word, "\\") .. "\\>"
 end
 
 -- Return the target line range for the current mode: the Visual selection or,
@@ -67,19 +76,41 @@ local function range()
   return 1, vim.fn.line("$")
 end
 
--- Place a cursor at every match of the pattern within the line range, move the
--- real cursor onto the first match (so it doesn't linger on a non-matching
--- position) and enable follow-mode.
+-- Place a cursor at every match of the pattern within the line range, keeping
+-- the primary cursor on the match at (or nearest after) the current position
+-- so the viewport stays put, and enable follow-mode.
 local function match_cursors(pattern, sline, eline)
-  ---@type { lnum: integer, byteidx: integer }[]
+  ---@type { lnum: integer, byteidx: integer, text: string }[]
   local matches = vim.fn.matchbufline("%", pattern, sline, eline)
   if #matches == 0 then
     return
   end
   last_pattern = pattern
-  vim.api.nvim_win_set_cursor(0, { matches[1].lnum, matches[1].byteidx })
-  for i = 2, #matches do
-    add_cursor(matches[i].lnum, matches[i].byteidx)
+  local cur = vim.api.nvim_win_get_cursor(0)
+  local primary = 1
+  for i, m in ipairs(matches) do
+    local len = math.max(#m.text, 1)
+    if
+      m.lnum == cur[1]
+      and cur[2] >= m.byteidx
+      and cur[2] < m.byteidx + len
+    then
+      primary = i
+      break
+    end
+    if m.lnum > cur[1] or (m.lnum == cur[1] and m.byteidx >= cur[2]) then
+      primary = i
+      break
+    end
+  end
+  vim.api.nvim_win_set_cursor(
+    0,
+    { matches[primary].lnum, matches[primary].byteidx }
+  )
+  for i, m in ipairs(matches) do
+    if i ~= primary then
+      add_cursor(m.lnum, m.byteidx)
+    end
   end
   vim.bo.follow = true
 end
@@ -118,6 +149,9 @@ local function add_next()
   -- selection rather than falling back to the leading word.
   local active = session_active()
   local pattern = (not visual and active) and last_pattern or search_pattern()
+  if not pattern then
+    return
+  end
   if visual then
     -- Put the primary cursor on the start of the selection (where the matched
     -- text begins) rather than where the cursor happens to sit after leaving
@@ -170,9 +204,17 @@ end
 -- Create a cursor for all occurrences of the word under the cursor (or the
 -- Visual selection) in the buffer and enable follow-mode.
 local function add_all()
+  local mode = vim.fn.mode()
+  local visual = mode == "v" or mode == "V" or mode == "\22"
   local pattern = search_pattern()
-  if vim.fn.mode() ~= "n" then
+  if not pattern then
+    return
+  end
+  if visual then
+    local a, b = vim.fn.getpos("v"), vim.fn.getpos(".")
+    local s = (a[2] < b[2] or (a[2] == b[2] and a[3] <= b[3])) and a or b
     vim.api.nvim_feedkeys(vim.keycode("<esc>"), "nx", false)
+    vim.api.nvim_win_set_cursor(0, { s[2], s[3] - 1 })
   end
   match_cursors(pattern, 1, vim.fn.line("$"))
 end
