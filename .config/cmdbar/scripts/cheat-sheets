@@ -7,7 +7,7 @@
 set -euo pipefail
 
 CHEAT_SHEETS_DIR="${CHEAT_SHEETS_DIR:-$HOME/Documents/GitHub/ricoberger/ricoberger/cheat-sheets}"
-SHEETS=(fzf gh git macos vim)
+SHEETS=(cmdbar fzf gh git macos rex vim)
 
 shopt -s nullglob
 files=()
@@ -24,11 +24,13 @@ fi
 yq e -o=json '. + {"__file": filename}' "${files[@]}" | jq -sc '
   def sheet_meta($slug):
     {
-      fzf:   { icon: "magnifyingglass", color: "blue" },
-      gh:    { icon: "arrow.triangle.pull", color: "purple" },
-      git:   { icon: "arrow.triangle.branch", color: "orange" },
-      macos: { icon: "command", color: "gray" },
-      vim:   { icon: "chevron.left.forwardslash.chevron.right", color: "green" }
+      cmdbar:   { icon: "command", color: "gray" },
+      fzf:      { icon: "magnifyingglass", color: "blue" },
+      gh:       { icon: "arrow.triangle.pull", color: "purple" },
+      git:      { icon: "arrow.triangle.branch", color: "purple" },
+      macos:    { icon: "command", color: "gray" },
+      rex:      { icon: "apple.terminal", color: "orange" },
+      vim:      { icon: "chevron.left.forwardslash.chevron.right", color: "green" }
     }[$slug] // { icon: "book.closed", color: "blue" };
 
   def clean_md:

@@ -87,6 +87,30 @@ FILTERS_JSON="$(
     elif $draft then "gray"
     else "green" end;
 
+  def pr_badge($state; $draft):
+    if $draft then "Draft"
+    else ($state | ascii_downcase | (.[0:1] | ascii_upcase) + .[1:]) end;
+
+  def pr_preview:
+    (.body // "" | gsub("\r"; "")) as $body
+    | (.labels // []) as $labels
+    | (.assignees // []) as $assignees
+    | [
+        ("# " + (.title // "-")),
+        "",
+        ("- **Number:** `" + (.number | tostring) + "`"),
+        ("- **State:** " + ((.state // "?") | ascii_upcase) + (if (.isDraft // false) then " · draft" else "" end)),
+        ("- **Author:** @" + (.author // "?")),
+        (if ($assignees | length) > 0 then "- **Assignees:** " + ($assignees | map("@" + .) | join(" ")) else empty end),
+        ("- **Created:** " + (.createdAt // "")),
+        (if ($labels | length) > 0 then "- **Labels:** " + ($labels | map("`" + . + "`") | join(" ")) else empty end),
+        "",
+        "---",
+        "",
+        (if ($body | test("\\S")) then $body else "_No description provided._" end)
+      ]
+    | join("\n");
+
   {
     filterMode: "script",
     selectedFilter: $filter,
@@ -99,8 +123,9 @@ FILTERS_JSON="$(
         subtitle: ([.repo, .author, ago(.updatedAt // .createdAt)] | map(select(. != null and . != "")) | join(" · ")),
         icon: "arrow.triangle.pull",
         iconColor: pr_color(.state // "open"; .isDraft // false),
-        badge: (if .isDraft then "Draft" else (.state // "Open" | ascii_downcase | (.[0:1] | ascii_upcase) + .[1:]) end),
+        badge: pr_badge(.state // "Open"; .isDraft // false),
         keywords: (["pr", "github", .repo, (.number | tostring), .author] | map(select(. != null and . != ""))),
+        preview: pr_preview,
         action: {
           type: "run",
           label: "Open in Rex",

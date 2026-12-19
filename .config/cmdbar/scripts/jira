@@ -75,6 +75,21 @@ FILTERS_JSON="$(
       "37": "gray"
     }[$c] // "gray";
 
+  def jira_preview:
+    (.labels // []) as $labels
+    | [
+        ("# " + .key + "  " + ((.summary // "-") | gsub("[\t\n\r]"; " "))),
+        "",
+        ("- **Key:** `" + .key + "`"),
+        ("- **Status:** " + (.status // "-")),
+        (if (.type // "") != "" then "- **Type:** " + .type else empty end),
+        (if (.priority // "") != "" then "- **Priority:** " + .priority else empty end),
+        (if (.assignee // "") != "" then "- **Assignee:** " + .assignee else empty end),
+        (if (.reporter // "") != "" then "- **Reporter:** " + .reporter else empty end),
+        (if ($labels | length) > 0 then "- **Labels:** " + ($labels | map("`" + . + "`") | join(" ")) else empty end)
+      ]
+    | join("\n");
+
   {
     filterMode: "script",
     selectedFilter: $filter,
@@ -87,6 +102,7 @@ FILTERS_JSON="$(
       iconColor: color_map(.statusColor),
       badge: .status,
       keywords: (["jira", .key, .type, .assignee, .status, .priority] | map(select(. != null and . != ""))),
+      preview: jira_preview,
       action: {
         type: "run",
         label: "Open in Rex",

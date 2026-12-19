@@ -60,7 +60,9 @@ FILTERS_JSON="$(
         label: "Open in Rex",
         command: [$script, "__open", .alertmanager, .fingerprint]
       }
-    } + (if (.source // "") != "" then {
+    } + (if (.preview // "") != "" then {
+      preview: .preview
+    } else {} end) + (if (.source // "") != "" then {
       secondaryAction: {
         type: "open",
         label: "Open in Browser",

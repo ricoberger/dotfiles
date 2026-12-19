@@ -168,7 +168,7 @@ fi
 JIRA_SITE="$(sed -n 's/^[[:space:]]*-\{0,1\}[[:space:]]*site:[[:space:]]*//p' "${HOME}/.config/acli/jira_config.yaml" 2>/dev/null | tr -d '"' | head -n 1 || true)"
 
 ROWS_JSON="$(sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
-  SELECT key, title, COALESCE(repo, '') AS repo, state, COALESCE(host, '') AS host, updated_at
+  SELECT key, title, COALESCE(details, '') AS details, COALESCE(repo, '') AS repo, COALESCE(workspace, '') AS workspace, state, COALESCE(host, '') AS host, updated_at
   FROM items
   WHERE deleted_at IS NULL
   ORDER BY
@@ -186,6 +186,7 @@ ROWS_JSON="$(sqlite3 -batch -cmd ".timeout 5000" -json "$DB" "
 printf '%s' "$ROWS_JSON" | jq -c \
   --arg script "$SCRIPT" \
   --arg jira_site "$JIRA_SITE" \
+  --arg sync_url "${FZFTASKS_SYNC_URL:-}" \
   --argjson form "$FORM_JSON" '
   def ago($t):
     if ($t // 0) <= 0 then ""
@@ -226,6 +227,22 @@ printf '%s' "$ROWS_JSON" | jq -c \
       { type: "copy", label: "Copy Key", text: $key }
     end;
 
+  def task_preview:
+    (.details // "" | gsub("\r\n"; "\n") | gsub("^\\s+|\\s+$"; "")) as $details
+    | [
+        ("# " + .title),
+        "",
+        ("- **Key:** `" + .key + "`"),
+        ("- **State:** " + .state),
+        (if (.host // "") != "" or $sync_url != "" then
+          "- **Host:** " + (if (.host // "") != "" then .host else "unassigned" end)
+        else empty end),
+        ("- **Repository:**" + (if (.repo // "") != "" then " " + .repo else "" end)),
+        ("- **Workspace:**" + (if (.workspace // "") != "" then " `" + .workspace + "`" else "" end)),
+        (if $details != "" then "", "# Description", "", $details else empty end)
+      ]
+    | join("\n");
+
   {
     filters: [
       { id: "all", title: "All", all: true },
@@ -244,6 +261,7 @@ printf '%s' "$ROWS_JSON" | jq -c \
       badge: ((.state[0:1] | ascii_upcase) + .state[1:]),
       filter: .state,
       keywords: (["task", .state, .key, .repo, .host] | map(select(. != null and . != ""))),
+      preview: task_preview,
       action: {
         type: "run",
         label: (if .state == "todo" then "Start in Rex" else "Open in Rex" end),

@@ -860,7 +860,7 @@ fi
 # Prints a JSON array of the filter's alerts, sorted newest first, then by
 # severity, of
 #   {alertmanager, fingerprint, severity, color, alertname, summary, ago,
-#    starts, source, silenced, inhibited}
+#    starts, source, silenced, inhibited, preview}
 # with the alertmanager name and fingerprint for the view subcommand, the ANSI
 # color of the severity, the start time (epoch seconds) and the source link.
 # Alertmanagers whose refresh failed are skipped silently. Used by
@@ -879,7 +879,7 @@ if [[ "$LIST" == 1 ]]; then
           color: sevcolor, alertname: (.labels.alertname // "unknown"),
           summary: secondary, ago: (.startsAt | ago),
           starts: ((.startsAt | epoch) // 0), source: link("source"),
-          silenced: silenced, inhibited: inhibited } ]' -c --argjson idx "$list_idx"
+          silenced: silenced, inhibited: inhibited, preview: markdown } ]' -c --argjson idx "$list_idx"
   exit 0
 fi
 
