@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# @cmdbar.title GitHub Notifications
+# @cmdbar.subtitle GitHub notification inbox
+# @cmdbar.icon bell
+# @cmdbar.keywords github, notifications, gh, inbox, unread
+
+set -euo pipefail
+
+SCRIPT="$(realpath "$0")"
+BIN_DIR="${HOME}/.local/bin"
+
+if [[ "${1:-}" == "__open" ]]; then
+  id="${2:-}"
+  url="${3:-}"
+  [[ -n "$url" ]] && open "$url"
+  if [[ -n "$id" ]]; then
+    "$BIN_DIR/gh-notifications" read "$id" >/dev/null 2>&1 || true
+  fi
+  exit 0
+fi
+
+if [[ "${1:-}" == "__done" ]]; then
+  id="${2:-}"
+  if [[ -n "$id" ]]; then
+    "$BIN_DIR/gh-notifications" done "$id" >/dev/null 2>&1 || true
+  fi
+  exit 0
+fi
+
+RAW_JSON="[]"
+if [[ -n "${GITHUB_NOTIFICATIONS_TOKEN:-}" ]]; then
+  RAW_JSON="$("$BIN_DIR/gh-notifications" list 2>/dev/null || printf '[]')"
+fi
+
+printf '%s' "$RAW_JSON" | jq -c --arg script "$SCRIPT" '
+  def ago($ts):
+    (($ts // "") | try fromdate catch 0) as $t
+    | if $t <= 0 then ""
+      else (now - $t) as $s
+        | if $s < 60 then "now"
+          elif $s < 3600 then "\(($s / 60) | floor)m"
+          elif $s < 86400 then "\(($s / 3600) | floor)h"
+          else "\(($s / 86400) | floor)d" end
+      end;
+
+  def list_name:
+    (.list // {}) as $l
+    | if $l.__typename == "Repository" and ($l.owner.login // "") != "" and ($l.name // "") != "" then
+        $l.owner.login + "/" + $l.name
+      elif $l.__typename == "Team" and ($l.organization.login // "") != "" and ($l.slug // "") != "" then
+        $l.organization.login + "/" + $l.slug
+      elif ($l.login // "") != "" then
+        $l.login
+      else "" end;
+
+  def fmt_reason:
+    (.reason // "" | ascii_downcase | gsub("_"; " "));
+
+  def item_url:
+    (.url // .subject.url // .subject.permalink // .subject.notificationsPermalink // "");
+
+  def subject_type:
+    (.subject.__typename // .threadType // "Notification");
+
+  def subject_icon:
+    subject_type as $t
+    | if $t == "PullRequest" then "arrow.triangle.pull"
+      elif $t == "Issue" then "smallcircle.filled.circle"
+      elif $t == "Discussion" then "bubble.left.and.bubble.right"
+      elif $t == "Release" then "tag"
+      elif $t == "WorkflowRun" or $t == "CheckSuite" then "gearshape"
+      elif $t == "Commit" then "point.3.connected.trianglepath.dotted"
+      elif $t == "Gist" then "doc.text"
+      elif ($t == "SecurityAdvisory" or $t == "RepositoryAdvisory" or $t == "RepositoryDependabotAlertsThread" or $t == "RepositoryVulnerabilityAlert") then "shield"
+      else "bell" end;
+
+  def subject_badge:
+    subject_type as $t
+    | if $t == "PullRequest" then "PR"
+      elif $t == "Issue" then "Issue"
+      elif $t == "Discussion" then "Discussion"
+      elif $t == "Release" then "Release"
+      elif $t == "WorkflowRun" then "Workflow"
+      elif $t == "CheckSuite" then "Check"
+      elif $t == "Commit" then "Commit"
+      elif $t == "Gist" then "Gist"
+      elif ($t == "SecurityAdvisory" or $t == "RepositoryAdvisory" or $t == "RepositoryDependabotAlertsThread" or $t == "RepositoryVulnerabilityAlert") then "Security"
+      else $t end;
+
+  def subject_state:
+    subject_type as $t
+    | (.subject // {}) as $s
+    | if $t == "PullRequest" then
+        if ($s.isDraft // false) then "Draft"
+        elif (($s.pullRequestState // "") | ascii_upcase) == "MERGED" then "Merged"
+        elif (($s.pullRequestState // "") | ascii_upcase) == "CLOSED" then "Closed"
+        elif (($s.pullRequestState // "") | ascii_upcase) == "OPEN" then "Open"
+        else "" end
+      elif $t == "Issue" then
+        if (($s.issueState // "") | ascii_upcase) == "CLOSED" then "Closed"
+        elif (($s.issueState // "") | ascii_upcase) == "OPEN" then "Open"
+        else "" end
+      elif ($t == "WorkflowRun" or $t == "CheckSuite") and ($s.conclusion // "") != "" then
+        ($s.conclusion | ascii_downcase | (.[0:1] | ascii_upcase) + .[1:])
+      else "" end;
+
+  def subject_color:
+    subject_type as $t
+    | (.subject // {}) as $s
+    | if $t == "PullRequest" then
+        if (($s.pullRequestState // "") | ascii_upcase) == "MERGED" then "purple"
+        elif (($s.pullRequestState // "") | ascii_upcase) == "CLOSED" then "red"
+        elif ($s.isDraft // false) then "gray"
+        elif (($s.pullRequestState // "") | ascii_upcase) == "OPEN" then "green"
+        else "gray" end
+      elif $t == "Issue" then
+        if (($s.issueState // "") | ascii_upcase) == "OPEN" then "green"
+        elif (($s.issueState // "") | ascii_upcase) == "CLOSED" then "purple"
+        else "gray" end
+      elif $t == "CheckSuite" then
+        if (($s.conclusion // "") | ascii_upcase) == "SUCCESS" then "green" else "red" end
+      elif $t == "WorkflowRun" then "red"
+      else "gray" end;
+
+  def notif_preview($repo; $reason; $badge; $state):
+    (.summaryItemBody // "" | gsub("\r"; "") | gsub("^\\s+|\\s+$"; "")) as $body
+    | [
+        ("# " + (.title // "-")),
+        "",
+        (if $repo != "" then "- **Repository:** `" + $repo + "`" else empty end),
+        ("- **Type:** " + $badge + (if $state != "" then " (" + $state + ")" else "" end)),
+        ("- **Status:** " + (if (.isUnread // false) then "Unread" else "Read" end)),
+        (if $reason != "" then "- **Reason:** " + $reason else empty end),
+        (if (.lastUpdatedAt // "") != "" then "- **Updated:** " + .lastUpdatedAt else empty end),
+        (if $body != "" then "", "---", "", $body else empty end)
+      ]
+    | join("\n");
+
+  (if type == "array" then . else [] end) as $nodes
+  | {
+      filters: [
+        { id: "all", title: "All", all: true },
+        { id: "unread", title: "Unread" }
+      ],
+      selectedFilter: "all",
+      items: (
+        $nodes
+        | sort_by(-(((.lastUpdatedAt // "") | try fromdate catch 0)))
+        | map(
+            list_name as $repo
+            | fmt_reason as $reason
+            | subject_badge as $badge
+            | subject_state as $state
+            | item_url as $url
+            | {
+                id: ("gh-notif:" + .id),
+                title: (.title // "(untitled)"),
+                subtitle: ([$repo, $reason, ago(.lastUpdatedAt)] | map(select(. != null and . != "")) | join(" · ")),
+                icon: subject_icon,
+                iconColor: subject_color,
+                badge: $badge,
+                filter: (if (.isUnread // false) then "unread" else "read" end),
+                keywords: (["github", "notification", $repo, $reason, $badge, $state, (if (.isUnread // false) then "unread" else "read" end), ((.subject.number // "") | tostring)] | map(select(. != null and . != ""))),
+                preview: notif_preview($repo; $reason; $badge; $state),
+                action: {
+                  type: "run",
+                  label: "Open in Browser",
+                  command: [$script, "__open", .id, $url]
+                },
+                secondaryAction: {
+                  type: "run",
+                  label: "Mark as Done",
+                  command: [$script, "__done", .id]
+                }
+              }
+          )
+      )
+    }
+'
