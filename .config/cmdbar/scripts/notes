@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# @cmdbar.title Notes
+# @cmdbar.subtitle Daily Notes, Projects, Documentation, and Notes
+# @cmdbar.icon note.text
+# @cmdbar.keywords notes, kb, knowledge, documentation, docs, daily, projects
+
+set -euo pipefail
+
+NOTES_DIR="${NOTES_DIR:-$HOME/Documents/GitHub/ricoberger/notes}"
+NOTES_DIR="${NOTES_DIR%/}"
+
+FILTERS_JSON='[
+  {"id":"all","title":"All","all":true},
+  {"id":"documentation","title":"Documentation"},
+  {"id":"notes","title":"Notes"},
+  {"id":"projects","title":"Projects"},
+  {"id":"daily","title":"Daily"}
+]'
+
+SEARCH_DIRS=()
+for folder in documentation notes projects daily; do
+  if [[ -d "$NOTES_DIR/$folder" ]]; then
+    SEARCH_DIRS+=("$NOTES_DIR/$folder")
+  fi
+done
+
+if [[ ${#SEARCH_DIRS[@]} -eq 0 ]]; then
+  jq -nc --argjson filters "$FILTERS_JSON" '{ filters: $filters, selectedFilter: "all", items: [] }'
+  exit 0
+fi
+
+find "${SEARCH_DIRS[@]}" \
+  \( -name '.*' -o -name 'assets' \) -prune -o \
+  -type f -name '*.md' ! -name 'README.md' ! -path "$NOTES_DIR/daily/template.md" -print0 \
+  | xargs -0 stat -f $'%m\t%N' 2>/dev/null \
+  | sort -rn \
+  | awk -F '\t' '{
+      path = $2
+      if (path == "") next
+      printf "%s\037", path
+      while ((getline line < path) > 0) {
+        printf "%s\n", line
+      }
+      close(path)
+      printf "\036"
+    }' \
+  | jq -Rsc --arg notes_dir "$NOTES_DIR/" --argjson filters "$FILTERS_JSON" '
+    def folder_meta($f):
+      {
+        documentation: { label: "Documentation", icon: "book.closed", color: "blue" },
+        notes:         { label: "Notes",         icon: "doc.text",    color: "orange" },
+        projects:      { label: "Projects",      icon: "folder",      color: "purple" },
+        daily:         { label: "Daily",         icon: "calendar",    color: "green" }
+      }[$f] // { label: $f, icon: "doc.text", color: "gray" };
+
+    def parse_tags($fm):
+      if ($fm | test("(?m)^tags:[ \\t]*\\[.*\\][ \\t]*$")) then
+        ($fm | capture("(?m)^tags:[ \\t]*\\[(?<t>.*?)\\][ \\t]*$").t)
+        | split(",")
+        | map(gsub("^[ \\t\u0027\"]+|[ \\t\u0027\"]+$"; "") | select(length > 0))
+      else
+        ($fm | split("\n")) as $lines
+        | reduce $lines[] as $line ({ in_tags: false, tags: [] };
+            if ($line | test("^tags:[ \\t]*$")) then
+              .in_tags = true
+            elif .in_tags then
+              if ($line | test("^[ \\t]*-[ \\t]+.+")) then
+                .tags += [($line | sub("^[ \\t]*-[ \\t]+"; "") | gsub("^[ \\t\u0027\"]+|[ \\t\u0027\"]+$"; ""))]
+              elif ($line | test("[^ \\t]")) then
+                .in_tags = false
+              else . end
+            else . end
+          )
+        | .tags
+      end;
+
+    def parse_md($raw; $stem):
+      ($raw | gsub("\r"; "")) as $text
+      | (if ($text | test("^---[ \\t]*\\n")) then
+          try ($text | capture("^---[ \\t]*\\n(?<fm>[\\s\\S]*?)\\n---[ \\t]*(?:\\n(?<body>[\\s\\S]*)|$)"))
+          catch null
+         else null end) as $fm_cap
+      | (if $fm_cap != null then
+           { tags: parse_tags($fm_cap.fm), body: (($fm_cap.body // "") | sub("^\\n+"; "")) }
+         else
+           { tags: [], body: $text }
+         end) as $parsed
+      | (try ($parsed.body | capture("(?m)^#[ \\t]+(?<h>.+?)[ \\t]*$").h) catch "") as $h1
+      | {
+          title: (if $h1 != "" then $h1 else $stem end),
+          tags: $parsed.tags,
+          body: $parsed.body
+        };
+
+    split("\u001e")
+    | {
+        filters: $filters,
+        selectedFilter: "all",
+        items: [
+          .[]
+          | select(length > 0)
+          | split("\u001f") as $pair
+          | ($pair[0] // "") as $path
+          | ($pair[1] // "") as $raw
+          | select($path != "")
+          | ($path | sub("^" + ($notes_dir | gsub("([\\\\^$.|?*+()\\[\\]{}])"; "\\\\\\1")); "")) as $rel
+          | ($rel | split("/")[0]) as $folder
+          | ($rel | split("/")[-1] | sub("\\.md$"; "")) as $stem
+          | folder_meta($folder) as $meta
+          | parse_md($raw; $stem) as $md
+          | {
+              id: ("note:" + $rel),
+              title: $md.title,
+              subtitle: ($md.tags | join(", ")),
+              icon: $meta.icon,
+              iconColor: $meta.color,
+              badge: $meta.label,
+              filter: $folder,
+              keywords: ([$folder, ($meta.label | ascii_downcase), $stem, $rel] + $md.tags | unique),
+              preview: $md.body,
+              action: {
+                type: "open",
+                label: "Open",
+                target: $path
+              },
+              secondaryAction: {
+                type: "run",
+                label: "Reveal in Finder",
+                command: ["open", "-R", $path]
+              }
+            }
+        ]
+      }
+  '
