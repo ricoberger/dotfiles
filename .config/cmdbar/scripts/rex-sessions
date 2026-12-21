@@ -36,7 +36,7 @@ if [[ "${1:-}" == "__create" ]]; then
   if [[ -n "$label" ]]; then
     cmd+=("$label")
   fi
-  if [[ -n "$cwd" ]]; then
+  if [[ -n "$cwd" && "$cwd" != "~" ]]; then
     if [[ -z "$host" ]]; then
       cwd="${cwd/#\~/$HOME}"
     fi
@@ -172,10 +172,29 @@ if [[ ${#REMOTE_HOSTS[@]} -gt 0 ]]; then
   )"
 fi
 
+GITHUB_DIR="${HOME}/Documents/GitHub"
+DIRS_JSON="$(
+  {
+    printf '~\t~\n'
+    printf '~/Desktop\t~/Desktop\n'
+    printf '~/Documents\t~/Documents\n'
+    printf '~/Downloads\t~/Downloads\n'
+    if [[ -d "$GITHUB_DIR" ]]; then
+      find "$GITHUB_DIR" -mindepth 2 -maxdepth 2 -type d 2>/dev/null \
+        | sort \
+        | while IFS= read -r d; do
+            rel="~/Documents/GitHub/${d#"$GITHUB_DIR"/}"
+            printf '%s\t%s\n' "$rel" "$rel"
+          done
+    fi
+  } | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | { id: .[0], title: .[1] })'
+)"
+
 jq -nc \
   --arg script "$SCRIPT" \
   --argjson items "$ALL_ITEMS" \
   --argjson hosts "$HOSTS_JSON" \
+  --argjson dirs "$DIRS_JSON" \
   --argjson filters "$FILTERS_JSON" '
   {
     form: {
@@ -187,7 +206,7 @@ jq -nc \
       ] + (if ($hosts | length) > 1 then [
         { id: "host", label: "Host", type: "select", defaultValue: "", options: $hosts }
       ] else [] end) + [
-        { id: "cwd", label: "Directory", type: "text", placeholder: "~ (optional)" }
+        { id: "cwd", label: "Directory", type: "select", defaultValue: "~", options: $dirs }
       ])
     },
     items: $items
