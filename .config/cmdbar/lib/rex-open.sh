@@ -40,6 +40,40 @@ rex_select_local_session() {
   fi
 }
 
+# Switch the local Rex app client to SESSION_ID on the local server (when HOST
+# is empty) or on remote HOST, opening a window only if Rex currently has none.
+rex_select_session() {
+  local sid="$1" host="${2:-}"
+  local rex_bin client_json local_client label target_client srv_args=()
+  [[ -n "$sid" ]] || return 0
+  rex_bin="$(find_rex)" || return 1
+
+  open -a Rex
+  client_json="$(rex_local_client "$rex_bin" 10)" || true
+  local_client="$(printf '%s' "$client_json" | jq -r '.client_id // empty')"
+  [[ -n "$local_client" ]] || return 0
+
+  if [[ -z "$host" ]]; then
+    rex_select_local_session "$rex_bin" "$local_client" "$sid"
+    return 0
+  fi
+
+  label="$(printf '%s' "$client_json" | jq -r '.info.label // empty')"
+  [[ -n "$label" ]] || return 0
+
+  srv_args=(-S "$host")
+  target_client="$("$rex_bin" "${srv_args[@]}" client ls --json 2>/dev/null \
+    | jq -r --arg label "$label" '.clients[]? | select(.info.kind == "app" and .info.label == $label) | .client_id // empty' \
+    | head -n 1)"
+  [[ "$target_client" == client:* ]] || return 0
+
+  if ! "$rex_bin" "${srv_args[@]}" -C "$target_client" do session.select session_id="$sid" >/dev/null 2>&1; then
+    "$rex_bin" -C "$local_client" do client.window.new >/dev/null 2>&1 || true
+    sleep 0.3
+    "$rex_bin" "${srv_args[@]}" -C "$target_client" do session.select session_id="$sid" >/dev/null 2>&1 || true
+  fi
+}
+
 # Open a command in a new temporary Rex session and switch the local Rex app
 # window to it (opening a new window only when Rex has none), matching
 # apps/Neovim/Neovim.applescript.

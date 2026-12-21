@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# @cmdbar.title Rex Sessions
+# @cmdbar.subtitle Local and remote Rex sessions
+# @cmdbar.icon terminal
+# @cmdbar.keywords rex, sessions, terminal, workspaces
+
+set -euo pipefail
+
+SCRIPT="$(realpath "$0")"
+LOCAL_HOST="$(scutil --get LocalHostName 2>/dev/null || hostname -s)"
+TIMEOUT="${CMDBAR_REX_TIMEOUT:-3s}"
+# shellcheck source=../lib/rex-open.sh
+source "$(dirname "$SCRIPT")/../lib/rex-open.sh"
+
+if [[ "${1:-}" == "__open" ]]; then
+  sid="${2:-}"
+  host="${3:-}"
+  [[ -n "$sid" ]] || exit 0
+  rex_select_session "$sid" "$host"
+  exit 0
+fi
+
+if [[ "${1:-}" == "__create" ]]; then
+  payload="$(cat)"
+  label="$(printf '%s' "$payload" | jq -r '(.label // "") | gsub("^\\s+|\\s+$"; "")')"
+  host="$(printf '%s' "$payload" | jq -r '(.host // "") | gsub("^\\s+|\\s+$"; "")')"
+  cwd="$(printf '%s' "$payload" | jq -r '(.cwd // "") | gsub("^\\s+|\\s+$"; "")')"
+
+  rex_bin="$(find_rex)" || exit 1
+
+  cmd=("$rex_bin")
+  if [[ -n "$host" ]]; then
+    cmd+=(-S "$host")
+  fi
+  cmd+=(new)
+  if [[ -n "$label" ]]; then
+    cmd+=("$label")
+  fi
+  if [[ -n "$cwd" ]]; then
+    if [[ -z "$host" ]]; then
+      cwd="${cwd/#\~/$HOME}"
+    fi
+    cmd+=(-c "$cwd")
+  fi
+  cmd+=(--json)
+
+  out="$("${cmd[@]}")"
+  sid="$(printf '%s' "$out" | jq -r '.session_id // empty')"
+  if [[ -z "$sid" ]]; then
+    echo "Failed to create Rex session." >&2
+    exit 1
+  fi
+
+  rex_select_session "$sid" "$host"
+  exit 0
+fi
+
+REX_BIN="$(find_rex)"
+
+REMOTE_HOSTS=()
+while IFS= read -r h; do
+  [[ -n "$h" ]] && REMOTE_HOSTS+=("$h")
+done < <(
+  "$REX_BIN" --timeout "$TIMEOUT" hosts list --json 2>/dev/null \
+    | jq -r --arg local "$LOCAL_HOST" '
+        [.hosts[]?.host.label // empty | select(. != "" and . != $local)]
+        | unique
+        | .[]
+      ' 2>/dev/null || true
+)
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+(
+  "$REX_BIN" --timeout "$TIMEOUT" ls --json 2>/dev/null \
+    || printf '{"sessions":[]}\n'
+) >"$TMP_DIR/local.json" &
+
+if [[ ${#REMOTE_HOSTS[@]} -gt 0 ]]; then
+  for i in "${!REMOTE_HOSTS[@]}"; do
+    host="${REMOTE_HOSTS[$i]}"
+    (
+      "$REX_BIN" --timeout "$TIMEOUT" -S "$host" ls --json 2>/dev/null \
+        || printf '{"sessions":[]}\n'
+    ) >"$TMP_DIR/remote-${i}.json" &
+  done
+fi
+
+wait
+
+LOCAL_ITEMS="$(
+  jq -c \
+    --arg script "$SCRIPT" \
+    --arg local_host "$LOCAL_HOST" '
+    (.sessions // [])
+    | map(
+        (.label // "" | if . != "" then . else .session_id end) as $title
+        | {
+            id: ("local:" + .session_id),
+            title: $title,
+            subtitle: .session_id,
+            icon: "terminal",
+            iconColor: "blue",
+            badge: $local_host,
+            filter: "local",
+            keywords: ["rex", "session", "local", $local_host, $title, .session_id],
+            action: {
+              type: "run",
+              label: "Open in Rex",
+              command: [$script, "__open", .session_id, ""]
+            }
+          }
+      )
+  ' "$TMP_DIR/local.json" 2>/dev/null || printf '[]'
+)"
+
+ALL_ITEMS="$LOCAL_ITEMS"
+if [[ ${#REMOTE_HOSTS[@]} -gt 0 ]]; then
+  for i in "${!REMOTE_HOSTS[@]}"; do
+    host="${REMOTE_HOSTS[$i]}"
+    remote_items="$(
+      jq -c \
+        --arg script "$SCRIPT" \
+        --arg host "$host" '
+        (.sessions // [])
+        | map(
+            (.label // "" | if . != "" then . else .session_id end) as $title
+            | {
+                id: ($host + ":" + .session_id),
+                title: $title,
+                subtitle: .session_id,
+                icon: "server.rack",
+                iconColor: "purple",
+                badge: $host,
+                filter: $host,
+                keywords: ["rex", "session", "remote", $host, $title, .session_id],
+                action: {
+                  type: "run",
+                  label: "Open in Rex",
+                  command: [$script, "__open", .session_id, $host]
+                }
+              }
+          )
+      ' "$TMP_DIR/remote-${i}.json" 2>/dev/null || printf '[]'
+    )"
+    ALL_ITEMS="$(jq -nc --argjson a "$ALL_ITEMS" --argjson b "$remote_items" '$a + $b')"
+  done
+fi
+
+HOSTS_JSON="$(
+  {
+    printf '\t%s (local)\n' "$LOCAL_HOST"
+    if [[ ${#REMOTE_HOSTS[@]} -gt 0 ]]; then
+      for host in "${REMOTE_HOSTS[@]}"; do
+        printf '%s\t%s\n' "$host" "$host"
+      done
+    fi
+  } | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | { id: .[0], title: .[1] })'
+)"
+
+FILTERS_JSON="null"
+if [[ ${#REMOTE_HOSTS[@]} -gt 0 ]]; then
+  FILTERS_JSON="$(
+    {
+      printf 'all\tAll\ttrue\n'
+      printf 'local\t%s\tfalse\n' "$LOCAL_HOST"
+      for host in "${REMOTE_HOSTS[@]}"; do
+        printf '%s\t%s\tfalse\n' "$host" "$host"
+      done
+    } | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | { id: .[0], title: .[1], all: (.[2] == "true") })'
+  )"
+fi
+
+jq -nc \
+  --arg script "$SCRIPT" \
+  --argjson items "$ALL_ITEMS" \
+  --argjson hosts "$HOSTS_JSON" \
+  --argjson filters "$FILTERS_JSON" '
+  {
+    form: {
+      title: "New Rex Session",
+      submitLabel: "Create",
+      command: [$script, "__create"],
+      fields: ([
+        { id: "label", label: "Name", type: "text", placeholder: "Optional session name" }
+      ] + (if ($hosts | length) > 1 then [
+        { id: "host", label: "Host", type: "select", defaultValue: "", options: $hosts }
+      ] else [] end) + [
+        { id: "cwd", label: "Directory", type: "text", placeholder: "~ (optional)" }
+      ])
+    },
+    items: $items
+  }
+  + (if $filters != null then { filters: $filters } else {} end)
+'
