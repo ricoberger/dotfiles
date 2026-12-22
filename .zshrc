@@ -276,6 +276,16 @@ urltomd() {
     -d "$(jq -n --arg url "$1" '{url: $url}')" | jq -r '.result' | md
 }
 
+rexrename() {
+  if [[ -z "${REX_BLOCK:-}" && -z "${REX_SESSION:-}" ]]; then
+    echo "Not inside a Rex session" >&2
+    return 1
+  fi
+
+  local name="${*:-$(basename "$PWD")}"
+  rex session rename -- "$name"
+}
+
 
 
 ################################################################################
