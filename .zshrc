@@ -76,6 +76,11 @@ fi
 # export HOMELAB_GRAFANA_ADMIN_USER=
 # export HOMELAB_GRAFANA_ADMIN_PASSWORD=
 # export HOMELAB_GRAFANA_RENDERING_RENDERER_TOKEN=
+#
+# # OpenTofu configuration for the infrastructure repository
+# export TF_VAR_state_passphrase=
+# export TF_VAR_github_token=
+# export TF_VAR_cloudflare_api_token=
 source $HOME/.zshsecrets
 
 
