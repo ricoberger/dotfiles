@@ -470,14 +470,26 @@ FZFGH_REACTIONS_JQ='
     | if length > 0 then join("   ") else "" end;
 '
 
+# Shared jq function that returns a backtick code fence guaranteed not to
+# collide with any backtick run inside $s (at least 3 backticks, or one more
+# than the longest backtick run in $s). Used whenever arbitrary diff or code
+# text is wrapped in a Markdown fenced code block so a line like " ``` " inside
+# a Markdown diff cannot prematurely close the block.
+FZFGH_FENCE_JQ='
+  def md_fence($s):
+    ([($s // "") | scan("`+") | length] | max // 2) as $n
+    | ("`" * (if $n < 3 then 3 else $n + 1 end));
+'
+
 # Shared jq function that renders a single review thread (as produced by
 # fzfgh_fetch_threads: { isResolved, isOutdated, path, line, startLine, diffHunk,
 # comments:[{login, createdAt, body, reactions}] }) into markdown: a
 # "`file:line`" heading with the resolved / outdated state, a trimmed diff
 # snippet of the commented range, then each comment with its author, timestamp,
 # body and reactions. Used by both the PR preview Conversation section and the
-# diff browser so the two stay identical. Depends on reactions_emoji, so
-# FZFGH_REACTIONS_JQ must be prepended before this.
+# diff browser so the two stay identical. Depends on reactions_emoji and
+# md_fence, so FZFGH_REACTIONS_JQ and FZFGH_FENCE_JQ must be prepended before
+# this.
 FZFGH_THREAD_JQ='
   def thread_md:
     (.line // .startLine) as $end
@@ -499,7 +511,9 @@ FZFGH_THREAD_JQ='
                   # commented line/range plus a few lines of context).
                   | (if (($lines[0] // "") | startswith("@@")) then $lines[1:] else $lines end) as $body
                   | (($body|length) - $keep) as $from
-                  | "\n\n```diff\n" + ($body[(if $from < 0 then 0 else $from end):] | join("\n")) + "\n```" )
+                  | ($body[(if $from < 0 then 0 else $from end):] | join("\n")) as $snippet
+                  | md_fence($snippet) as $f
+                  | "\n\n" + $f + "diff\n" + $snippet + "\n" + $f )
            else "" end)
       + "\n\n"
       + ( (.comments | sort_by(.createdAt // ""))
@@ -605,7 +619,7 @@ build_pr_preview() {
     # matches the GitHub web interface.
     local threads
     threads="$(fzfgh_fetch_threads "$repo" "$number")"
-    printf '%s' "$pv" | jq -r --arg refs "$refs" --argjson threads "$threads" "$FZFGH_REACTIONS_JQ$FZFGH_THREAD_JQ"'
+    printf '%s' "$pv" | jq -r --arg refs "$refs" --argjson threads "$threads" "$FZFGH_REACTIONS_JQ$FZFGH_FENCE_JQ$FZFGH_THREAD_JQ"'
       [
         "# " + (.title // "-"),
         "",
@@ -745,14 +759,14 @@ render_issue_preview() {
 build_commit_preview() {
   local repo="$1"
   local sha="$2"
-  gh api "repos/$repo/commits/$sha" 2>/dev/null | jq -r '
+  gh api "repos/$repo/commits/$sha" 2>/dev/null | jq -r "$FZFGH_FENCE_JQ"'
     def fmtfile(f):
       [ "",
         "## `" + (f.filename // "?") + "`  (+" + ((f.additions // 0)|tostring) + " / \u2212" + ((f.deletions // 0)|tostring) + ")",
         "" ]
       + (if (f.patch // "") == ""
          then ["_Binary or no textual diff available._"]
-         else ["```diff", (f.patch | gsub("\r"; "")), "```"] end);
+         else (f.patch | gsub("\r"; "")) as $p | md_fence($p) as $f | [$f + "diff", $p, $f] end);
     ((.commit.message // "") | gsub("\r"; "") | split("\n")) as $msg
     | ($msg[0] // "-") as $subject
     | (if ($msg|length) > 1 then ($msg[1:] | join("\n") | sub("^\\n+"; "")) else "" end) as $body
@@ -1816,7 +1830,7 @@ if [[ "$1" == "__diff-preview" ]]; then
   cache="$2"
   id="$3"
   [[ -z "$cache" || -z "$id" || ! -f "$cache" ]] && exit 0
-  jq -r --arg id "$id" "$FZFGH_REACTIONS_JQ$FZFGH_THREAD_JQ"'
+  jq -r --arg id "$id" "$FZFGH_REACTIONS_JQ$FZFGH_FENCE_JQ$FZFGH_THREAD_JQ"'
     (.[] | select(.id == ($id|tonumber))) as $h
     | ([ if $h.catchall then
            ( "_Outdated or unanchored review threads \u2014 not attached to any current hunk._" )
@@ -1826,7 +1840,7 @@ if [[ "$1" == "__diff-preview" ]]; then
              "- **Status:** " + ($h.status // "?"),
              "- **Changes:** +" + ($h.additions|tostring) + " / \u2212" + ($h.deletions|tostring) )
          else
-           ( "```diff", $h.body, "```" )
+           ( md_fence($h.body) as $f | ($f + "diff", $h.body, $f) )
          end ]) as $diff
     | ($h.threads // []) as $ts
     | ( $diff
@@ -2004,8 +2018,9 @@ if [[ "$1" == "__diff-action" ]]; then
       # range (on the chosen side), so a comment can easily become a GitHub code
       # suggestion: edit the code and save, or delete everything to cancel.
       # Original indentation / tabs are preserved.
-      suggestion="$(printf '%s' "$node" | jq -r \
-        --arg side "$side" --argjson lo "$start_line" --argjson hi "$line" '
+      printf '%s' "$node" | jq -r \
+        --arg side "$side" --argjson lo "$start_line" --argjson hi "$line" \
+        "$FZFGH_FENCE_JQ"'
         (.body | split("\n")) as $lines
         | reduce $lines[] as $l ({out:[], o:.os, n:.ns};
             if ($l|startswith("@@")) then .
@@ -2019,9 +2034,10 @@ if [[ "$1" == "__diff-action" ]]; then
                elif $side=="LEFT" and .o>=$lo and .o<=$hi then .out += [($l[1:])]
                else . end) | .n += 1 | .o += 1
             end)
-        | .out | join("\n")
-      ')"
-      { printf '```suggestion\n'; printf '%s\n' "$suggestion"; printf '```\n'; } > "$tmp"
+        | (.out | join("\n")) as $s
+        | md_fence($s) as $f
+        | $f + "suggestion\n" + $s + "\n" + $f
+      ' > "$tmp"
       nvim "$tmp"
       if [[ ! -s "$tmp" ]]; then
         rm -rf "$dir"
