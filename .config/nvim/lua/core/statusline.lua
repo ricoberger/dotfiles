@@ -10,6 +10,8 @@ local DIAG = { error = "", warn = "", info = "", hint = "" }
 local FILE = { modified = "○", readonly = "󱈸", unnamed = "" }
 local FILEFORMAT = { unix = "", dos = "", mac = "" }
 local BRANCH_ICON = ""
+local MC_ICON = ""
+local MC_NS = vim.api.nvim_create_namespace("nvim.multicursor")
 
 local MODES = {
   ["n"] = { "NORMAL", "blue" },
@@ -56,6 +58,12 @@ local function get_mode()
   local code = vim.api.nvim_get_mode().mode
   local m = MODES[code] or MODES[code:sub(1, 1)] or { code:upper(), "blue" }
   return m[1], m[2]
+end
+
+--- Whether the current buffer has active multicursors.
+--- @return boolean
+local function has_multicursors()
+  return #vim.api.nvim_buf_get_extmarks(0, MC_NS, 0, -1, { limit = 1 }) > 0
 end
 
 --------------------------------------------------------------------------------
@@ -226,7 +234,8 @@ function M.render()
   end
 
   -- a: mode.
-  put("%#StatuslineA_" .. key .. "# " .. label .. " ")
+  local mode = has_multicursors() and (label .. " " .. MC_ICON) or label
+  put("%#StatuslineA_" .. key .. "# " .. mode .. " ")
 
   -- b: branch / diff / diagnostics (collapses when empty).
   local b = section_b(key)
